@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"os"
@@ -214,9 +215,10 @@ func main() {
 	buff := make([]byte, 3)
 	offset := 0
 	keywordLen := 0
-	cmdBuff := make([]byte, 128)
+	cmdBuff := make([]byte, 0, 128)
 	indexs := []int{}
 
+Main:
 	for {
 		if err := PrintChunk(data, offset, indexs, keywordLen, state, cmdBuff); err != nil {
 			log.Fatal(err)
@@ -227,59 +229,76 @@ func main() {
 			log.Fatal(err)
 		}
 
-		if state == ErrorState {
-			// Any keypress dismisses the error
-			clear(cmdBuff)
-			state = NormalState
-			fmt.Print("\x1b[?25l")
-		} else if n == 1 && state == NormalState && buff[0] == 'q' {
-			break
-		} else if n == 1 && state == NormalState && buff[0] == 'k' {
-			if offset < len(data)-1 {
-				offset += 16
-			}
-		} else if n == 1 && state == NormalState && buff[0] == 'j' {
-			offset -= 16
-			if offset < 0 {
-				offset = 0
-			}
-		} else if n == 1 && state == NormalState && buff[0] == ':' {
-			state = CommandState
-			cmdBuff = append(cmdBuff, ": "...)
-			fmt.Print("\x1b[?25h")
-		} else if n == 1 && state == NormalState && buff[0] == '/' {
-			state = SearchState
-			cmdBuff = append(cmdBuff, "/ "...)
-			fmt.Print("\x1b[?25h")
-		} else if state == CommandState && buff[0] == 27 {
-			// ESC
-			clear(cmdBuff)
-			state = NormalState
-			fmt.Print("\x1b[?25l")
-		} else if state == SearchState && buff[0] == 27 {
-			// ESC
-			clear(cmdBuff)
-			state = NormalState
-			fmt.Print("\x1b[?25l")
-		} else if state == CommandState && buff[0] == 13 {
-			// CR
-			err := Execute(cmdBuff, data, path)
-			clear(cmdBuff)
-			if err != nil {
-				cmdBuff = append(cmdBuff, err.Error()...)
-				state = ErrorState
-			} else {
+		// stdin can deliver several bytes at once; handle each of them
+		for _, b := range buff[:n] {
+			if state == ErrorState {
+				// Any keypress dismisses the error
+				cmdBuff = cmdBuff[:0]
 				state = NormalState
+				fmt.Print("\x1b[?25l")
+			} else if state == NormalState && b == 'q' {
+				break Main
+			} else if state == NormalState && b == 'k' {
+				if offset < len(data)-1 {
+					offset += 16
+				}
+			} else if state == NormalState && b == 'j' {
+				offset -= 16
+				if offset < 0 {
+					offset = 0
+				}
+			} else if state == NormalState && b == ':' {
+				state = CommandState
+				cmdBuff = append(cmdBuff, ": "...)
+				fmt.Print("\x1b[?25h")
+			} else if state == NormalState && b == '/' {
+				state = SearchState
+				cmdBuff = append(cmdBuff, "/ "...)
+				fmt.Print("\x1b[?25h")
+			} else if state == CommandState && b == 27 {
+				// ESC
+				cmdBuff = cmdBuff[:0]
+				state = NormalState
+				fmt.Print("\x1b[?25l")
+			} else if state == SearchState && b == 27 {
+				// ESC
+				cmdBuff = cmdBuff[:0]
+				state = NormalState
+				fmt.Print("\x1b[?25l")
+			} else if state == CommandState && b == 13 {
+				// CR
+				err := Execute(cmdBuff, data, path)
+				cmdBuff = cmdBuff[:0]
+				if err != nil {
+					cmdBuff = append(cmdBuff, err.Error()...)
+					state = ErrorState
+				} else {
+					state = NormalState
+				}
+				fmt.Print("\x1b[?25l")
+			} else if state == SearchState && b == 13 {
+				// CR
+				kwHex := string(cmdBuff[2:])
+				cmdBuff = cmdBuff[:0]
+				keywrd, err := hex.DecodeString(kwHex)
+				if err != nil {
+					cmdBuff = append(cmdBuff, fmt.Sprintf("invalid hex keyword: %q", kwHex)...)
+					state = ErrorState
+				} else {
+					indexs = Search(data, keywrd)
+					keywordLen = len(keywrd)
+					state = NormalState
+
+					if len(indexs) == 0 {
+						cmdBuff = append(cmdBuff, fmt.Sprintf("%v not found", keywrd)...)
+						state = ErrorState
+					}
+				}
+
+				fmt.Print("\x1b[?25l")
+			} else if state != NormalState {
+				cmdBuff = append(cmdBuff, b)
 			}
-			fmt.Print("\x1b[?25l")
-		} else if state == SearchState && buff[0] == 13 {
-			// CR
-			indexs = Search(data, cmdBuff)
-			keywordLen = len(cmdBuff)
-			clear(cmdBuff)
-			fmt.Print("\x1b[?25l")
-		} else if state != NormalState {
-			cmdBuff = append(cmdBuff, buff[0])
 		}
 	}
 }
