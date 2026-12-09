@@ -166,7 +166,7 @@ func Search(data []byte, keyword []byte) []int {
 		}
 
 		indexs = append(indexs, offset+idx)
-		offset += offset + idx + len(keyword)
+		offset += idx + len(keyword)
 	}
 
 	return indexs
