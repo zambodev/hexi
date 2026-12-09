@@ -19,15 +19,11 @@ const (
 	NormalState State = iota
 	CommandState
 	SearchState
+	ErrorState
 )
 
-func ReadFile(path string) []byte {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		panic(err)
-	}
-
-	return data
+func ReadFile(path string) ([]byte, error) {
+	return os.ReadFile(path)
 }
 
 func WriteFile(path string, data []byte) error {
@@ -47,22 +43,26 @@ func ToAscii(bytes []byte) string {
 	return string(out)
 }
 
-func GetTermSize() (int, int) {
+func GetTermSize() (int, int, error) {
 	fd := int(os.Stdout.Fd())
 	if !term.IsTerminal(fd) {
-		log.Fatal("stdout is not a terminal")
+		return 0, 0, fmt.Errorf("stdout is not a terminal")
 	}
 
 	width, height, err := term.GetSize(fd)
 	if err != nil {
-		log.Fatal(err)
+		return 0, 0, err
 	}
 
-	return width, height
+	return width, height, nil
 }
 
-func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmdBuff []byte) {
-	_, maxLines := GetTermSize()
+func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmdBuff []byte) error {
+	_, maxLines, err := GetTermSize()
+	if err != nil {
+		return err
+	}
+
 	termHeight := maxLines
 	if state != NormalState {
 		maxLines--
@@ -113,26 +113,42 @@ func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmd
 	}
 
 	if state != NormalState {
-		fmt.Printf("\x1b[%d;1H%s", termHeight, cmdBuff)
+		if state == ErrorState {
+			fmt.Printf("\x1b[%d;1H\x1b[31m! %s\x1b[39m", termHeight, cmdBuff)
+		} else {
+			fmt.Printf("\x1b[%d;1H%s", termHeight, cmdBuff)
+		}
 	}
+
+	return nil
 }
 
 func Execute(cmdBuff []byte, data []byte, path string) error {
 	cmd := strings.Fields(string(cmdBuff))
+	if len(cmd) < 2 {
+		return fmt.Errorf("no command")
+	}
 
 	switch cmd[1] {
 	case "write":
+		if len(cmd) < 5 {
+			return fmt.Errorf("usage: write <addr> <value> <size> in hex")
+		}
+
 		address, err := strconv.ParseInt(cmd[2], 16, 64)
 		if err != nil {
-			panic(err)
+			return fmt.Errorf("invalid address: %w", err)
 		}
 		value, err := strconv.ParseInt(cmd[3], 16, 64)
 		if err != nil {
-			panic(err)
+			return fmt.Errorf("invalid value: %w", err)
 		}
 		size, err := strconv.ParseInt(cmd[4], 16, 64)
 		if err != nil {
-			panic(err)
+			return fmt.Errorf("invalid size: %w", err)
+		}
+		if address < 0 || size < 0 || address+size > int64(len(data)) {
+			return fmt.Errorf("write out of bounds")
 		}
 
 		buff := make([]byte, 8)
@@ -142,10 +158,9 @@ func Execute(cmdBuff []byte, data []byte, path string) error {
 			data[address+i] = buff[i]
 		}
 	case "save":
-		err := WriteFile(path, data)
-		if err != nil {
-			panic(err)
-		}
+		return WriteFile(path, data)
+	default:
+		return fmt.Errorf("unknown command: %s", cmd[1])
 	}
 
 	return nil
@@ -174,7 +189,10 @@ func Search(data []byte, keyword []byte) []int {
 
 func main() {
 	path := os.Args[1]
-	data := ReadFile(path)
+	data, err := ReadFile(path)
+	if err != nil {
+		log.Fatal(err)
+	}
 
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {
@@ -200,14 +218,21 @@ func main() {
 	indexs := []int{}
 
 	for {
-		PrintChunk(data, offset, indexs, keywordLen, state, cmdBuff)
+		if err := PrintChunk(data, offset, indexs, keywordLen, state, cmdBuff); err != nil {
+			log.Fatal(err)
+		}
 
 		n, err := os.Stdin.Read(buff)
 		if err != nil {
 			log.Fatal(err)
 		}
 
-		if n == 1 && state == NormalState && buff[0] == 'q' {
+		if state == ErrorState {
+			// Any keypress dismisses the error
+			clear(cmdBuff)
+			state = NormalState
+			fmt.Print("\x1b[?25l")
+		} else if n == 1 && state == NormalState && buff[0] == 'q' {
 			break
 		} else if n == 1 && state == NormalState && buff[0] == 'k' {
 			if offset < len(data)-1 {
@@ -238,9 +263,14 @@ func main() {
 			fmt.Print("\x1b[?25l")
 		} else if state == CommandState && buff[0] == 13 {
 			// CR
-			Execute(cmdBuff, data, path)
+			err := Execute(cmdBuff, data, path)
 			clear(cmdBuff)
-			state = NormalState
+			if err != nil {
+				cmdBuff = append(cmdBuff, err.Error()...)
+				state = ErrorState
+			} else {
+				state = NormalState
+			}
 			fmt.Print("\x1b[?25l")
 		} else if state == SearchState && buff[0] == 13 {
 			// CR
