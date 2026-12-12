@@ -31,19 +31,6 @@ func WriteFile(path string, data []byte) error {
 	return os.WriteFile(path, data, 0644)
 }
 
-func ToAscii(bytes []byte) string {
-	out := make([]byte, len(bytes))
-	for idx, b := range bytes {
-		if b >= 32 && b <= 127 {
-			out[idx] = b
-		} else {
-			out[idx] = '.'
-		}
-	}
-
-	return string(out)
-}
-
 func GetTermSize() (int, int, error) {
 	fd := int(os.Stdout.Fd())
 	if !term.IsTerminal(fd) {
@@ -72,8 +59,6 @@ func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmd
 	fmt.Print("\x1b[2J\x1b[H")
 
 	colorOffset := offset
-	colorFound := false
-	colorLen := 0
 	addr := offset
 
 	for chunk := range slices.Chunk(data[offset:], 16) {
@@ -82,15 +67,16 @@ func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmd
 		}
 
 		fmt.Printf("%08x    ", addr)
+		red := false
 		for idx, sub := range chunk {
-			if slices.Contains(indexs, colorOffset) {
-				fmt.Printf("\x1b[31m")
-				colorFound = true
-				colorLen = len
-			}
-
-			if colorFound && colorLen == 0 {
+			if InMatch(indexs, len, colorOffset) {
+				if !red {
+					fmt.Printf("\x1b[31m")
+					red = true
+				}
+			} else if red {
 				fmt.Printf("\x1b[39m")
+				red = false
 			}
 
 			if idx > 0 && idx%4 == 0 {
@@ -98,12 +84,34 @@ func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmd
 			}
 			fmt.Printf("%02x", sub)
 
-			if colorLen > 0 {
-				colorLen--
-			}
 			colorOffset++
 		}
-		fmt.Printf("    %s\r", ToAscii(chunk))
+		if red {
+			fmt.Printf("\x1b[39m")
+		}
+		fmt.Printf("    ")
+		ared := false
+		for idx, sub := range chunk {
+			if InMatch(indexs, len, addr+idx) {
+				if !ared {
+					fmt.Printf("\x1b[31m")
+					ared = true
+				}
+			} else if ared {
+				fmt.Printf("\x1b[39m")
+				ared = false
+			}
+
+			if sub >= 32 && sub <= 127 {
+				fmt.Printf("%c", sub)
+			} else {
+				fmt.Printf(".")
+			}
+		}
+		if ared {
+			fmt.Printf("\x1b[39m")
+		}
+		fmt.Printf("\r")
 
 		if maxLines > 1 {
 			fmt.Printf("\n")
@@ -165,6 +173,19 @@ func Execute(cmdBuff []byte, data []byte, path string) error {
 	}
 
 	return nil
+}
+
+func InMatch(indexs []int, length int, pos int) bool {
+	for _, s := range indexs {
+		if pos < s {
+			break
+		}
+		if pos < s+length {
+			return true
+		}
+	}
+
+	return false
 }
 
 func Search(data []byte, keyword []byte) []int {
@@ -238,11 +259,11 @@ Main:
 				fmt.Print("\x1b[?25l")
 			} else if state == NormalState && b == 'q' {
 				break Main
-			} else if state == NormalState && b == 'k' {
+			} else if state == NormalState && b == 'j' {
 				if offset < len(data)-1 {
 					offset += 16
 				}
-			} else if state == NormalState && b == 'j' {
+			} else if state == NormalState && b == 'k' {
 				offset -= 16
 				if offset < 0 {
 					offset = 0
@@ -278,13 +299,22 @@ Main:
 				fmt.Print("\x1b[?25l")
 			} else if state == SearchState && b == 13 {
 				// CR
-				kwHex := string(cmdBuff[2:])
+				kw := string(cmdBuff[2:])
 				cmdBuff = cmdBuff[:0]
-				keywrd, err := hex.DecodeString(kwHex)
-				if err != nil {
-					cmdBuff = append(cmdBuff, fmt.Sprintf("invalid hex keyword: %q", kwHex)...)
+				var keywrd []byte
+				if kw == "" {
+					cmdBuff = append(cmdBuff, "no keyword"...)
 					state = ErrorState
+				} else if strings.HasPrefix(kw, "0x") {
+					keywrd, err = hex.DecodeString(kw[2:])
+					if err != nil {
+						cmdBuff = append(cmdBuff, fmt.Sprintf("invalid hex keyword: %q", kw)...)
+						state = ErrorState
+					}
 				} else {
+					keywrd = []byte(kw)
+				}
+				if state != ErrorState {
 					indexs = Search(data, keywrd)
 					keywordLen = len(keywrd)
 					state = NormalState
