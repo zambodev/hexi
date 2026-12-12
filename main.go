@@ -45,7 +45,7 @@ func GetTermSize() (int, int, error) {
 	return width, height, nil
 }
 
-func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmdBuff []byte) error {
+func PrintChunk(data []byte, offset int, indexs []int, kwLen int, state State, cmdBuff []byte, cursor int) error {
 	_, maxLines, err := GetTermSize()
 	if err != nil {
 		return err
@@ -69,7 +69,7 @@ func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmd
 		fmt.Printf("%08x    ", addr)
 		red := false
 		for idx, sub := range chunk {
-			if InMatch(indexs, len, colorOffset) {
+			if InMatch(indexs, kwLen, colorOffset) {
 				if !red {
 					fmt.Printf("\x1b[31m")
 					red = true
@@ -92,7 +92,7 @@ func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmd
 		fmt.Printf("    ")
 		ared := false
 		for idx, sub := range chunk {
-			if InMatch(indexs, len, addr+idx) {
+			if InMatch(indexs, kwLen, addr+idx) {
 				if !ared {
 					fmt.Printf("\x1b[31m")
 					ared = true
@@ -126,6 +126,10 @@ func PrintChunk(data []byte, offset int, indexs []int, len int, state State, cmd
 			fmt.Printf("\x1b[%d;1H\x1b[31m! %s\x1b[39m", termHeight, cmdBuff)
 		} else {
 			fmt.Printf("\x1b[%d;1H%s", termHeight, cmdBuff)
+			// reposition the cursor if it sits inside the buffer
+			if cursor < len(cmdBuff) {
+				fmt.Printf("\x1b[%dD", len(cmdBuff)-cursor)
+			}
 		}
 	}
 
@@ -233,15 +237,16 @@ func main() {
 	defer fmt.Print("\x1b[?25h")
 
 	state := NormalState
-	buff := make([]byte, 3)
+	buff := make([]byte, 8) // room for escape sequences (Delete is ESC [ 3 ~, 4 bytes)
 	offset := 0
 	keywordLen := 0
 	cmdBuff := make([]byte, 0, 128)
+	cursor := 0 // index into cmdBuff, kept in [2, len(cmdBuff)] in Command/Search states
 	indexs := []int{}
 
 Main:
 	for {
-		if err := PrintChunk(data, offset, indexs, keywordLen, state, cmdBuff); err != nil {
+		if err := PrintChunk(data, offset, indexs, keywordLen, state, cmdBuff, cursor); err != nil {
 			log.Fatal(err)
 		}
 
@@ -251,16 +256,60 @@ Main:
 		}
 
 		// stdin can deliver several bytes at once; handle each of them
-		for _, b := range buff[:n] {
+		for i := 0; i < n; i++ {
+			b := buff[i]
+
+			// consume escape sequences (arrows, Delete); ErrorState keeps "any key dismisses"
+			if state != ErrorState && b == 27 && i+2 < n && buff[i+1] == '[' {
+				if buff[i+2] == '3' && i+3 < n && buff[i+3] == '~' {
+					// Delete: remove the byte under the cursor (Command/Search only)
+					if (state == CommandState || state == SearchState) && cursor > 2 && cursor < len(cmdBuff) {
+						cmdBuff = slices.Delete(cmdBuff, cursor, cursor+1)
+					}
+					i += 3
+					continue
+				}
+				if buff[i+2] == 'C' || buff[i+2] == 'D' {
+					// Right / Left motion, clamped to the prompt and buffer end (Command/Search only)
+					if state == CommandState || state == SearchState {
+						if buff[i+2] == 'C' && cursor < len(cmdBuff) {
+							cursor++
+						} else if buff[i+2] == 'D' && cursor > 2 {
+							cursor--
+						}
+					}
+					i += 2
+					continue
+				}
+				if buff[i+2] == 'A' || buff[i+2] == 'B' {
+					// Up / Down: scroll in Normal state, ignored in Command/Search
+					if state == NormalState {
+						if buff[i+2] == 'B' {
+							if offset+16 <= len(data)-1 {
+								offset += 16
+							}
+						} else {
+							offset -= 16
+							if offset < 0 {
+								offset = 0
+							}
+						}
+					}
+					i += 2
+					continue
+				}
+			}
+
 			if state == ErrorState {
 				// Any keypress dismisses the error
 				cmdBuff = cmdBuff[:0]
+				cursor = 0
 				state = NormalState
 				fmt.Print("\x1b[?25l")
 			} else if state == NormalState && b == 'q' {
 				break Main
 			} else if state == NormalState && b == 'j' {
-				if offset < len(data)-1 {
+				if offset+16 <= len(data)-1 {
 					offset += 16
 				}
 			} else if state == NormalState && b == 'k' {
@@ -271,25 +320,36 @@ Main:
 			} else if state == NormalState && b == ':' {
 				state = CommandState
 				cmdBuff = append(cmdBuff, ": "...)
+				cursor = 2
 				fmt.Print("\x1b[?25h")
 			} else if state == NormalState && b == '/' {
 				state = SearchState
 				cmdBuff = append(cmdBuff, "/ "...)
+				cursor = 2
 				fmt.Print("\x1b[?25h")
 			} else if state == CommandState && b == 27 {
 				// ESC
 				cmdBuff = cmdBuff[:0]
+				cursor = 0
 				state = NormalState
 				fmt.Print("\x1b[?25l")
 			} else if state == SearchState && b == 27 {
 				// ESC
 				cmdBuff = cmdBuff[:0]
+				cursor = 0
 				state = NormalState
 				fmt.Print("\x1b[?25l")
+			} else if (state == CommandState || state == SearchState) && (b == 127 || b == 8) {
+				// Backspace (127 = common DEL, 8 = old terminals)
+				if cursor > 2 {
+					cmdBuff = slices.Delete(cmdBuff, cursor-1, cursor)
+					cursor--
+				}
 			} else if state == CommandState && b == 13 {
 				// CR
 				err := Execute(cmdBuff, data, path)
 				cmdBuff = cmdBuff[:0]
+				cursor = 0
 				if err != nil {
 					cmdBuff = append(cmdBuff, err.Error()...)
 					state = ErrorState
@@ -301,6 +361,7 @@ Main:
 				// CR
 				kw := string(cmdBuff[2:])
 				cmdBuff = cmdBuff[:0]
+				cursor = 0
 				var keywrd []byte
 				if kw == "" {
 					cmdBuff = append(cmdBuff, "no keyword"...)
@@ -327,7 +388,8 @@ Main:
 
 				fmt.Print("\x1b[?25l")
 			} else if state != NormalState {
-				cmdBuff = append(cmdBuff, b)
+				cmdBuff = slices.Insert(cmdBuff, cursor, b)
+				cursor++
 			}
 		}
 	}
