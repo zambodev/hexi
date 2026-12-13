@@ -47,6 +47,7 @@ func newEditor(path string, data []byte) *Editor {
 			'j':       e.scrollDown,
 			'k':       e.scrollUp,
 			'n':       e.nextMatch,
+			'p':       e.prevMatch,
 			keyDown:   e.scrollDown,
 			keyUp:     e.scrollUp,
 			':':       e.enterCommand,
@@ -131,6 +132,26 @@ func (e *Editor) nextMatch() {
 		next = m[0] // wrap around
 	}
 	e.focusOn(next)
+}
+
+// prevMatch ('p' in Normal state) jumps to the previous search match before
+// the current focus, wrapping around; with no active search it is a no-op.
+func (e *Editor) prevMatch() {
+	m := e.session.matches
+	if len(m) == 0 {
+		return
+	}
+	prev := -1
+	for i := len(m) - 1; i >= 0; i-- {
+		if m[i] < e.session.focus {
+			prev = m[i]
+			break
+		}
+	}
+	if prev == -1 {
+		prev = m[len(m)-1] // wrap around
+	}
+	e.focusOn(prev)
 }
 
 func (e *Editor) enterCommand() {
