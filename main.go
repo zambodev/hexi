@@ -57,16 +57,27 @@ func PrintChunk(e *Editor) error {
 		}
 
 		fmt.Printf("%08x    ", addr)
-		redBg, yellowFg := false, false
+		// bg state machine: 0 = none, 41 = red (match), 47 = white (current
+		// match, overrides red; only while the address is still a match)
+		bg, yellowFg := 0, false
 		for idx, sub := range chunk {
+			want := 0
 			if e.session.search[colorOffset] {
-				if !redBg {
-					fmt.Printf("\x1b[41m")
-					redBg = true
+				want = 41
+				if colorOffset == e.session.focus {
+					want = 47
 				}
-			} else if redBg {
-				fmt.Printf("\x1b[49m")
-				redBg = false
+			}
+			if want != bg {
+				switch want {
+				case 47:
+					fmt.Printf("\x1b[47m")
+				case 41:
+					fmt.Printf("\x1b[41m")
+				default:
+					fmt.Printf("\x1b[49m")
+				}
+				bg = want
 			}
 
 			if _, ok := e.session.changed[colorOffset]; ok {
@@ -86,23 +97,32 @@ func PrintChunk(e *Editor) error {
 
 			colorOffset++
 		}
-		if redBg {
+		if bg != 0 {
 			fmt.Printf("\x1b[49m")
 		}
 		if yellowFg {
 			fmt.Printf("\x1b[39m")
 		}
 		fmt.Printf("    ")
-		aredBg, ayellowFg := false, false
+		abg, ayellowFg := 0, false
 		for idx, sub := range chunk {
+			want := 0
 			if e.session.search[addr+idx] {
-				if !aredBg {
-					fmt.Printf("\x1b[41m")
-					aredBg = true
+				want = 41
+				if addr+idx == e.session.focus {
+					want = 47
 				}
-			} else if aredBg {
-				fmt.Printf("\x1b[49m")
-				aredBg = false
+			}
+			if want != abg {
+				switch want {
+				case 47:
+					fmt.Printf("\x1b[47m")
+				case 41:
+					fmt.Printf("\x1b[41m")
+				default:
+					fmt.Printf("\x1b[49m")
+				}
+				abg = want
 			}
 
 			if _, ok := e.session.changed[addr+idx]; ok {
@@ -121,7 +141,7 @@ func PrintChunk(e *Editor) error {
 				fmt.Printf(".")
 			}
 		}
-		if aredBg {
+		if abg != 0 {
 			fmt.Printf("\x1b[49m")
 		}
 		if ayellowFg {

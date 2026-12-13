@@ -46,6 +46,7 @@ func newEditor(path string, data []byte) *Editor {
 			'q':       e.quit,
 			'j':       e.scrollDown,
 			'k':       e.scrollUp,
+			'n':       e.nextMatch,
 			keyDown:   e.scrollDown,
 			keyUp:     e.scrollUp,
 			':':       e.enterCommand,
@@ -94,6 +95,42 @@ func (e *Editor) scrollUp() {
 	if e.offset < 0 {
 		e.offset = 0
 	}
+}
+
+// focusOn highlights addr (white) and puts it on top: it scrolls only when
+// addr is outside the currently rendered window. The scroll is row-aligned,
+// like the :0x goto command.
+func (e *Editor) focusOn(addr int) {
+	e.session.focus = addr
+	_, height, _ := GetTermSize() // NormalState shows data on every row
+	if addr >= e.offset && addr < e.offset+16*height {
+		return // already visible: don't scroll
+	}
+	aligned := addr - addr%16 // start of the containing 16-byte row
+	if aligned > e.maxOffset {
+		aligned = e.maxOffset
+	}
+	e.offset = aligned
+}
+
+// nextMatch ('n' in Normal state) jumps to the next search match after the
+// current focus, wrapping around; with no active search it is a no-op.
+func (e *Editor) nextMatch() {
+	m := e.session.matches
+	if len(m) == 0 {
+		return
+	}
+	next := -1
+	for _, start := range m {
+		if start > e.session.focus {
+			next = start
+			break
+		}
+	}
+	if next == -1 {
+		next = m[0] // wrap around
+	}
+	e.focusOn(next)
 }
 
 func (e *Editor) enterCommand() {
@@ -174,7 +211,8 @@ func (e *Editor) submitSearch() {
 		e.state = ErrorState
 	} else if strings.HasPrefix(kw, "0x") {
 		keyword, err = hex.DecodeString(kw[2:])
-		if err != nil {
+		// empty keyword (bare "0x") would make Search loop forever
+		if err != nil || len(keyword) == 0 {
 			e.cmdBuff = append(e.cmdBuff, fmt.Sprintf("invalid hex keyword: %q", kw)...)
 			e.state = ErrorState
 		}
@@ -183,9 +221,10 @@ func (e *Editor) submitSearch() {
 	}
 
 	if e.state != ErrorState {
-		// rebuild the per-byte search map; error paths above leave it untouched
+		// rebuild the search state; error paths above leave it untouched
+		e.session.matches = Search(e.data, keyword)
 		e.session.search = map[int]bool{}
-		for _, idx := range Search(e.data, keyword) {
+		for _, idx := range e.session.matches {
 			for i := range len(keyword) {
 				e.session.search[idx+i] = true
 			}
@@ -193,8 +232,22 @@ func (e *Editor) submitSearch() {
 		e.state = NormalState
 
 		if len(e.session.search) == 0 {
+			e.session.matches = nil
+			e.session.focus = -1
 			e.cmdBuff = append(e.cmdBuff, fmt.Sprintf("%v not found", keyword)...)
 			e.state = ErrorState
+		} else {
+			// white-highlight the first match at/after the current offset,
+			// wrapping to the first match when all are above the view,
+			// and auto-scroll it on top when it is off-screen
+			e.session.focus = e.session.matches[0]
+			for _, m := range e.session.matches {
+				if m >= e.offset {
+					e.session.focus = m
+					break
+				}
+			}
+			e.focusOn(e.session.focus)
 		}
 	}
 
