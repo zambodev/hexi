@@ -169,6 +169,23 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		return fmt.Errorf("no command")
 	}
 
+	// vi-style goto: :0x<addr> scrolls to the row containing <addr>
+	if strings.HasPrefix(cmd[1], "0x") {
+		address, err := parseHex(cmd[1], "address")
+		if err != nil {
+			return err
+		}
+		if address < 0 {
+			return fmt.Errorf("address out of bounds: %s", cmd[1])
+		}
+		aligned := address - address%16 // start of the containing 16-byte row
+		if aligned > int64(e.maxOffset) {
+			return fmt.Errorf("address out of bounds: %s", cmd[1])
+		}
+		e.offset = int(aligned)
+		return nil
+	}
+
 	switch cmd[1] {
 	case "w":
 		if len(cmd) < 5 {

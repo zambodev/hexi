@@ -19,24 +19,26 @@ const (
 // Editor holds the whole editor state plus the per-state key maps:
 // keys[state][keyToken] -> handler.
 type Editor struct {
-	path     string
-	data     []byte
-	state    State
-	offset   int
-	session  *Session
-	cmdBuff  []byte
-	cursor   int
-	quitting bool
-	keys     map[State]map[Key]func()
+	path      string
+	data      []byte
+	state     State
+	offset    int
+	maxOffset int // largest scrollable offset: max(0, len(data)-17)
+	session   *Session
+	cmdBuff   []byte
+	cursor    int
+	quitting  bool
+	keys      map[State]map[Key]func()
 }
 
 func newEditor(path string, data []byte) *Editor {
 	e := &Editor{
-		path:    path,
-		data:    data,
-		state:   NormalState,
-		session: newSession(),
-		cmdBuff: make([]byte, 0, 128),
+		path:      path,
+		data:      data,
+		state:     NormalState,
+		maxOffset: max(0, len(data)-17),
+		session:   newSession(),
+		cmdBuff:   make([]byte, 0, 128),
 	}
 
 	e.keys = map[State]map[Key]func(){
@@ -82,7 +84,7 @@ func (e *Editor) quit() {
 }
 
 func (e *Editor) scrollDown() {
-	if e.offset+16 <= len(e.data)-1 {
+	if e.offset < e.maxOffset {
 		e.offset += 16
 	}
 }
