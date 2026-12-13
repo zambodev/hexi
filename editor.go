@@ -182,15 +182,15 @@ func (e *Editor) prevMatch() {
 
 func (e *Editor) enterCommand() {
 	e.state = CommandState
-	e.cmdBuff = append(e.cmdBuff, ": "...)
-	e.cursor = 2
+	e.cmdBuff = append(e.cmdBuff, ":"...)
+	e.cursor = 1
 	fmt.Print("\x1b[?25h")
 }
 
 func (e *Editor) enterSearch() {
 	e.state = SearchState
-	e.cmdBuff = append(e.cmdBuff, "/ "...)
-	e.cursor = 2
+	e.cmdBuff = append(e.cmdBuff, "/"...)
+	e.cursor = 1
 	fmt.Print("\x1b[?25h")
 }
 
@@ -203,20 +203,20 @@ func (e *Editor) cancel() {
 }
 
 func (e *Editor) backspace() {
-	if e.cursor > 2 {
+	if e.cursor > 1 {
 		e.cmdBuff = slices.Delete(e.cmdBuff, e.cursor-1, e.cursor)
 		e.cursor--
 	}
 }
 
 func (e *Editor) deleteAt() {
-	if e.cursor > 2 && e.cursor < len(e.cmdBuff) {
+	if e.cursor > 1 && e.cursor < len(e.cmdBuff) {
 		e.cmdBuff = slices.Delete(e.cmdBuff, e.cursor, e.cursor+1)
 	}
 }
 
 func (e *Editor) cursorLeft() {
-	if e.cursor > 2 {
+	if e.cursor > 1 {
 		e.cursor--
 	}
 }
@@ -248,7 +248,7 @@ func (e *Editor) submitCommand() {
 }
 
 func (e *Editor) submitSearch() {
-	kw := string(e.cmdBuff[2:])
+	kw := string(e.cmdBuff[1:])
 	e.cmdBuff = e.cmdBuff[:0]
 	e.cursor = 0
 

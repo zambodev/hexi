@@ -210,29 +210,31 @@ func parseHex(s, name string) (int64, error) {
 }
 
 func Execute(cmdBuff []byte, e *Editor) error {
-	cmd := strings.Fields(string(cmdBuff))
-	if len(cmd) < 2 {
+	// the first byte is the ":" prompt (no trailing space), so command
+	// names and operands start at index 0 after stripping it
+	cmd := strings.Fields(string(cmdBuff[1:]))
+	if len(cmd) == 0 {
 		return fmt.Errorf("no command")
 	}
 
 	// vi-style goto: :0x<addr> scrolls to the row containing <addr>
-	if strings.HasPrefix(cmd[1], "0x") {
-		address, err := parseHex(cmd[1], "address")
+	if strings.HasPrefix(cmd[0], "0x") {
+		address, err := parseHex(cmd[0], "address")
 		if err != nil {
 			return err
 		}
 		if address < 0 {
-			return fmt.Errorf("address out of bounds: %s", cmd[1])
+			return fmt.Errorf("address out of bounds: %s", cmd[0])
 		}
 		aligned := address - address%16 // start of the containing 16-byte row
 		if aligned > int64(e.maxOffset) {
-			return fmt.Errorf("address out of bounds: %s", cmd[1])
+			return fmt.Errorf("address out of bounds: %s", cmd[0])
 		}
 		e.offset = int(aligned)
 		return nil
 	}
 
-	switch cmd[1] {
+	switch cmd[0] {
 	case "b":
 		e.offset = 0
 	case "e":
@@ -243,23 +245,23 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		e.openPopup(HelpLines())
 	case "w":
 		// writes go straight to the file through the shared mapping
-		if len(cmd) < 5 {
+		if len(cmd) < 4 {
 			return fmt.Errorf("usage: w <0x-addr> <0x-value> <0x-size> in hex")
 		}
 
-		address, err := parseHex(cmd[2], "address")
+		address, err := parseHex(cmd[1], "address")
 		if err != nil {
 			return err
 		}
 		// ParseInt accepts leading +/-; ban signs on the value operand
-		if len(cmd[3]) > 2 && (cmd[3][2] == '+' || cmd[3][2] == '-') {
-			return fmt.Errorf("value must be non-negative: %s", cmd[3])
+		if len(cmd[2]) > 2 && (cmd[2][2] == '+' || cmd[2][2] == '-') {
+			return fmt.Errorf("value must be non-negative: %s", cmd[2])
 		}
-		value, err := parseHex(cmd[3], "value")
+		value, err := parseHex(cmd[2], "value")
 		if err != nil {
 			return err
 		}
-		size, err := parseHex(cmd[4], "size")
+		size, err := parseHex(cmd[3], "size")
 		if err != nil {
 			return err
 		}
@@ -279,7 +281,7 @@ func Execute(cmdBuff []byte, e *Editor) error {
 			e.session.changed[int(address+i)] = buff[i]
 		}
 	default:
-		return fmt.Errorf("unknown command: %s", cmd[1])
+		return fmt.Errorf("unknown command: %s", cmd[0])
 	}
 
 	return nil

@@ -354,11 +354,18 @@ def test_features():
           and error_text(out) is None)
 
     # ---- command-line editing (shared by Command and Search states) ----
+    # prompts are single-byte (":" / "/") with no trailing space
+    out, st = run([b":", b"x"])
+    check("prompt: ':' renders without a trailing space", st == 0
+          and b"\x1b[24;1H:x" in out)
+    out, st = run([b"/", b"a"])
+    check("prompt: '/' renders without a trailing space", st == 0
+          and b"\x1b[24;1H/a" in out)
     out, st = run([b":", b"a", b"b", b"c", b"\x1b[D", b"\x1b[D", b"X", b"\r"])
     check("edit: insert at cursor -> aXbc", st == 0
           and error_text(out) == "unknown command: aXbc")
     out, st = run([b":", b"x"] + [b"\x7f"] * 5 + [b"\r"])
-    check("edit: backspace guard keeps the 2-byte prompt", st == 0
+    check("edit: backspace guard keeps the 1-byte prompt", st == 0
           and error_text(out) == "no command")
     out, st = run([b":", b"a", b"x", b"b", b"\x1b[D", b"\x1b[3~", b"\r"])
     check("edit: delete at cursor -> ax", st == 0
