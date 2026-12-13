@@ -19,16 +19,15 @@ const (
 // Editor holds the whole editor state plus the per-state key maps:
 // keys[state][keyToken] -> handler.
 type Editor struct {
-	path       string
-	data       []byte
-	state      State
-	offset     int
-	indexs     []int
-	keywordLen int
-	cmdBuff    []byte
-	cursor     int
-	quitting   bool
-	keys       map[State]map[Key]func()
+	path     string
+	data     []byte
+	state    State
+	offset   int
+	session  *Session
+	cmdBuff  []byte
+	cursor   int
+	quitting bool
+	keys     map[State]map[Key]func()
 }
 
 func newEditor(path string, data []byte) *Editor {
@@ -36,7 +35,7 @@ func newEditor(path string, data []byte) *Editor {
 		path:    path,
 		data:    data,
 		state:   NormalState,
-		indexs:  []int{},
+		session: newSession(),
 		cmdBuff: make([]byte, 0, 128),
 	}
 
@@ -149,7 +148,7 @@ func (e *Editor) insert(k Key) {
 }
 
 func (e *Editor) submitCommand() {
-	err := Execute(e.cmdBuff, e.data, e.path)
+	err := Execute(e.cmdBuff, e)
 	e.cmdBuff = e.cmdBuff[:0]
 	e.cursor = 0
 	if err != nil {
@@ -182,11 +181,16 @@ func (e *Editor) submitSearch() {
 	}
 
 	if e.state != ErrorState {
-		e.indexs = Search(e.data, keyword)
-		e.keywordLen = len(keyword)
+		// rebuild the per-byte search map; error paths above leave it untouched
+		e.session.search = map[int]bool{}
+		for _, idx := range Search(e.data, keyword) {
+			for i := range len(keyword) {
+				e.session.search[idx+i] = true
+			}
+		}
 		e.state = NormalState
 
-		if len(e.indexs) == 0 {
+		if len(e.session.search) == 0 {
 			e.cmdBuff = append(e.cmdBuff, fmt.Sprintf("%v not found", keyword)...)
 			e.state = ErrorState
 		}

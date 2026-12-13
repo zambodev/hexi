@@ -57,16 +57,26 @@ func PrintChunk(e *Editor) error {
 		}
 
 		fmt.Printf("%08x    ", addr)
-		red := false
+		redBg, yellowFg := false, false
 		for idx, sub := range chunk {
-			if InMatch(e.indexs, e.keywordLen, colorOffset) {
-				if !red {
-					fmt.Printf("\x1b[31m")
-					red = true
+			if e.session.search[colorOffset] {
+				if !redBg {
+					fmt.Printf("\x1b[41m")
+					redBg = true
 				}
-			} else if red {
+			} else if redBg {
+				fmt.Printf("\x1b[49m")
+				redBg = false
+			}
+
+			if _, ok := e.session.changed[colorOffset]; ok {
+				if !yellowFg {
+					fmt.Printf("\x1b[33m")
+					yellowFg = true
+				}
+			} else if yellowFg {
 				fmt.Printf("\x1b[39m")
-				red = false
+				yellowFg = false
 			}
 
 			if idx > 0 && idx%4 == 0 {
@@ -76,20 +86,33 @@ func PrintChunk(e *Editor) error {
 
 			colorOffset++
 		}
-		if red {
+		if redBg {
+			fmt.Printf("\x1b[49m")
+		}
+		if yellowFg {
 			fmt.Printf("\x1b[39m")
 		}
 		fmt.Printf("    ")
-		ared := false
+		aredBg, ayellowFg := false, false
 		for idx, sub := range chunk {
-			if InMatch(e.indexs, e.keywordLen, addr+idx) {
-				if !ared {
-					fmt.Printf("\x1b[31m")
-					ared = true
+			if e.session.search[addr+idx] {
+				if !aredBg {
+					fmt.Printf("\x1b[41m")
+					aredBg = true
 				}
-			} else if ared {
+			} else if aredBg {
+				fmt.Printf("\x1b[49m")
+				aredBg = false
+			}
+
+			if _, ok := e.session.changed[addr+idx]; ok {
+				if !ayellowFg {
+					fmt.Printf("\x1b[33m")
+					ayellowFg = true
+				}
+			} else if ayellowFg {
 				fmt.Printf("\x1b[39m")
-				ared = false
+				ayellowFg = false
 			}
 
 			if sub >= 32 && sub <= 127 {
@@ -98,7 +121,10 @@ func PrintChunk(e *Editor) error {
 				fmt.Printf(".")
 			}
 		}
-		if ared {
+		if aredBg {
+			fmt.Printf("\x1b[49m")
+		}
+		if ayellowFg {
 			fmt.Printf("\x1b[39m")
 		}
 		fmt.Printf("\r")
@@ -126,31 +152,42 @@ func PrintChunk(e *Editor) error {
 	return nil
 }
 
-func Execute(cmdBuff []byte, data []byte, path string) error {
+func parseHex(s, name string) (int64, error) {
+	if !strings.HasPrefix(s, "0x") {
+		return 0, fmt.Errorf("%s requires 0x prefix: %s", name, s)
+	}
+	v, err := strconv.ParseInt(s[2:], 16, 64)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s: %w", name, err)
+	}
+	return v, nil
+}
+
+func Execute(cmdBuff []byte, e *Editor) error {
 	cmd := strings.Fields(string(cmdBuff))
 	if len(cmd) < 2 {
 		return fmt.Errorf("no command")
 	}
 
 	switch cmd[1] {
-	case "write":
+	case "w":
 		if len(cmd) < 5 {
-			return fmt.Errorf("usage: write <addr> <value> <size> in hex")
+			return fmt.Errorf("usage: w <0x-addr> <0x-value> <0x-size> in hex")
 		}
 
-		address, err := strconv.ParseInt(cmd[2], 16, 64)
+		address, err := parseHex(cmd[2], "address")
 		if err != nil {
-			return fmt.Errorf("invalid address: %w", err)
+			return err
 		}
-		value, err := strconv.ParseInt(cmd[3], 16, 64)
+		value, err := parseHex(cmd[3], "value")
 		if err != nil {
-			return fmt.Errorf("invalid value: %w", err)
+			return err
 		}
-		size, err := strconv.ParseInt(cmd[4], 16, 64)
+		size, err := parseHex(cmd[4], "size")
 		if err != nil {
-			return fmt.Errorf("invalid size: %w", err)
+			return err
 		}
-		if address < 0 || size < 0 || address+size > int64(len(data)) {
+		if address < 0 || size < 0 || address+size > int64(len(e.data)) {
 			return fmt.Errorf("write out of bounds")
 		}
 
@@ -158,28 +195,16 @@ func Execute(cmdBuff []byte, data []byte, path string) error {
 		binary.LittleEndian.PutUint64(buff, uint64(value))
 
 		for i := range size {
-			data[address+i] = buff[i]
+			e.data[address+i] = buff[i]
+			e.session.changed[int(address+i)] = buff[i]
 		}
-	case "save":
-		return WriteFile(path, data)
+	case "s":
+		return WriteFile(e.path, e.data)
 	default:
 		return fmt.Errorf("unknown command: %s", cmd[1])
 	}
 
 	return nil
-}
-
-func InMatch(indexs []int, length int, pos int) bool {
-	for _, s := range indexs {
-		if pos < s {
-			break
-		}
-		if pos < s+length {
-			return true
-		}
-	}
-
-	return false
 }
 
 func Search(data []byte, keyword []byte) []int {
