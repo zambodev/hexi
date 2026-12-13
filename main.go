@@ -10,15 +10,37 @@ import (
 	"strconv"
 	"strings"
 
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
-func ReadFile(path string) ([]byte, error) {
-	return os.ReadFile(path)
-}
-
-func WriteFile(path string, data []byte) error {
-	return os.WriteFile(path, data, 0644)
+// openMapped maps the whole file MAP_SHARED so reads and `:w` writes go
+// directly to the file (page cache; the kernel decides flush timing).
+// The returned cleanup unmaps and closes; call it on exit.
+func openMapped(path string) ([]byte, func(), error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	if st.Size() == 0 {
+		// mmap requires a non-zero length; an empty file maps to nothing.
+		return []byte{}, func() { f.Close() }, nil
+	}
+	data, err := unix.Mmap(int(f.Fd()), 0, int(st.Size()),
+		unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return data, func() {
+		unix.Munmap(data)
+		f.Close()
+	}, nil
 }
 
 func GetTermSize() (int, int, error) {
@@ -208,6 +230,7 @@ func Execute(cmdBuff []byte, e *Editor) error {
 
 	switch cmd[1] {
 	case "w":
+		// writes go straight to the file through the shared mapping
 		if len(cmd) < 5 {
 			return fmt.Errorf("usage: w <0x-addr> <0x-value> <0x-size> in hex")
 		}
@@ -243,8 +266,6 @@ func Execute(cmdBuff []byte, e *Editor) error {
 			e.data[address+i] = buff[i]
 			e.session.changed[int(address+i)] = buff[i]
 		}
-	case "s":
-		return WriteFile(e.path, e.data)
 	default:
 		return fmt.Errorf("unknown command: %s", cmd[1])
 	}
@@ -279,10 +300,11 @@ func main() {
 		os.Exit(1)
 	}
 	path := os.Args[1]
-	data, err := ReadFile(path)
+	data, cleanup, err := openMapped(path)
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer cleanup()
 
 	fd := int(os.Stdin.Fd())
 	if !term.IsTerminal(fd) {

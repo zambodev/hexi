@@ -20,7 +20,7 @@ const (
 // keys[state][keyToken] -> handler.
 type Editor struct {
 	path      string
-	data      []byte
+	data      []byte // MAP_SHARED mapping of the file — `:w` writes go straight to disk
 	state     State
 	offset    int
 	maxOffset int // goto error bound / focusOn floor: max(0, len(data)-17)
