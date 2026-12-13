@@ -315,9 +315,25 @@ func main() {
 
 		// stdin can deliver several bytes at once; decode and dispatch each key
 		for _, k := range decodeKeys(buff, n) {
-			// Any keypress dismisses the error
+			// Error state: ':'/'/' switch straight into that mode, Ctrl-C
+			// quits; any other keypress just dismisses the error
 			if e.state == ErrorState {
-				e.dismissError()
+				switch k {
+				case ':':
+					e.dismissError()
+					e.enterCommand()
+				case '/':
+					e.dismissError()
+					e.enterSearch()
+				case 3:
+					e.dismissError()
+					e.quitting = true
+				default:
+					e.dismissError()
+				}
+				if e.quitting {
+					break
+				}
 				continue
 			}
 

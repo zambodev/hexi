@@ -23,7 +23,7 @@ type Editor struct {
 	data      []byte
 	state     State
 	offset    int
-	maxOffset int // largest scrollable offset: max(0, len(data)-17)
+	maxOffset int // goto error bound / focusOn floor: max(0, len(data)-17)
 	session   *Session
 	cmdBuff   []byte
 	cursor    int
@@ -89,8 +89,10 @@ func (e *Editor) quit() {
 }
 
 func (e *Editor) scrollDown() {
-	if e.offset < e.maxOffset {
-		e.offset += 16
+	_, height, _ := GetTermSize()
+	full := max(0, len(e.data)-16*height) // smallest offset that still fills the screen
+	if e.offset < full {
+		e.offset = min(e.offset+16, full) // land exactly on full, never past it
 	}
 }
 
@@ -113,6 +115,11 @@ func (e *Editor) focusOn(addr int) {
 	aligned := addr - addr%16 // start of the containing 16-byte row
 	if aligned > e.maxOffset {
 		aligned = e.maxOffset
+	}
+	// fill priority: top-aligning near EOF would leave the screen partly
+	// blank, so scroll just enough to fill it instead (match stays visible)
+	if full := len(e.data) - 16*height; aligned > full {
+		aligned = max(full, 0)
 	}
 	e.offset = aligned
 }
