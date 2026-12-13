@@ -1,0 +1,534 @@
+#!/usr/bin/env python3
+"""Reusable pty test suite for binedit.
+
+Run:  python3 tests/pty_suite.py
+Exit: 0 if every check passes, 1 otherwise.
+
+Fixtures (created at startup, in /tmp):
+  /tmp/binedit_suite_base.bin   copy of the repo's test_binary.bin — the base
+                                every test runs against (same bytes everywhere)
+  /tmp/binedit_suite_saved.bin  fresh copy used by :s (save) tests only
+  /tmp/binedit_suite_small.bin  40-byte edge-case file (clamp/bounds tests)
+
+The original test_binary.bin is only ever read (into the copies); its md5 is
+verified unchanged at the end.
+
+To extend: add a function, call it from main(). Harness notes:
+  - window size MUST be set after pty.fork() or the app sees 0x0 and renders
+    zero rows;
+  - the app needs `q` twice at the end when an error may be showing (first q
+    only dismisses the error line);
+  - frames are separated by the clear-screen sequence \x1b[2J\x1b[H.
+"""
+
+import fcntl
+import hashlib
+import os
+import pty
+import random
+import re
+import select
+import shutil
+import struct
+import sys
+import termios
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIN = os.path.join(REPO, "binedit")
+SOURCE = os.path.join(REPO, "test_binary.bin")
+BASE = "/tmp/binedit_suite_base.bin"
+SAVED = "/tmp/binedit_suite_saved.bin"
+SMALL = "/tmp/binedit_suite_small.bin"
+
+MD5_START = None
+failures = []
+
+
+# ---------------------------------------------------------------- harness
+
+def run(keys, path=None, window=(24, 80), quiet=0.05):
+    """Spawn binedit on a pty, send `keys` (list of byte strings), quit,
+    return (output bytes, exit status). path defaults to the base fixture."""
+    path = path or BASE
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(BIN, [BIN, path])
+        os._exit(127)  # never reached unless execv failed
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", window[0], window[1], 0, 0))
+
+    out = bytearray()
+
+    def drain(maxwait=1.0):
+        end = time.time() + maxwait
+        last = time.time()
+        while time.time() < end:
+            r, _, _ = select.select([fd], [], [], 0.02)
+            if r:
+                try:
+                    d = os.read(fd, 65536)
+                except OSError:
+                    return
+                if not d:
+                    return
+                out.extend(d)
+                last = time.time()
+            elif time.time() - last > quiet:
+                return
+
+    drain(maxwait=2.0)  # initial render
+    for k in keys:
+        try:
+            os.write(fd, k)
+        except OSError:
+            break
+        drain(maxwait=0.5)
+    # ESC returns to Normal from any mode (and dismisses errors; ignored in
+    # Normal); then q quits. Second q is a safety net in case the app was in
+    # ErrorState when the first q arrived.
+    for k in (b"\x1b", b"q", b"q"):
+        try:
+            os.write(fd, k)
+        except OSError:
+            break
+        drain(maxwait=0.5)
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    _, status = os.waitpid(pid, 0)
+    return bytes(out), (os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1)
+
+
+def run_startup(path):
+    """Spawn binedit on a path without sending keys (startup-failure tests).
+    Returns (output, exit status)."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(BIN, [BIN, path])
+        os._exit(127)
+    out = bytearray()
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if r:
+            try:
+                d = os.read(fd, 65536)
+            except OSError:
+                break
+            if not d:
+                break
+            out.extend(d)
+        else:
+            break
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    _, status = os.waitpid(pid, 0)
+    return bytes(out), (os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1)
+
+
+# --------------------------------------------------------------- helpers
+
+def last_frame(out):
+    """Content after the final clear-screen sequence."""
+    return out.split(b"\x1b[2J\x1b[H")[-1]
+
+
+def frame_count(out):
+    return out.count(b"\x1b[2J\x1b[H")
+
+
+def top_addr(out):
+    """Address rendered on the first row of the last frame, or None."""
+    m = re.match(rb"([0-9a-f]{8})    ", last_frame(out))
+    return m.group(1).decode() if m else None
+
+
+def find_errors(out):
+    """All red `! …` command-bar errors in the whole output.
+    Note: the harness's trailing `q` dismisses a pending error, so error text
+    may only exist in earlier frames — search the entire output."""
+    return [m.decode() for m in re.findall(rb"\x1b\[31m! (.*?)\x1b\[39m", out)]
+
+
+def error_text(out):
+    """Text of the last error shown anywhere in the output, or None."""
+    ms = find_errors(out)
+    return ms[-1] if ms else None
+
+
+def error_in_last_frame(out):
+    return bool(re.findall(rb"\x1b\[31m! (.*?)\x1b\[39m", last_frame(out)))
+
+
+def row_bytes(out, addr_hex):
+    """Rendered row for an address (hex + ASCII panes), or None:
+    the slice from the address label up to the next \r."""
+    m = re.search(re.escape(addr_hex.encode()) + rb"    (.*?)\r", out)
+    return m.group(1) if m else None
+
+
+def has_red_bg(out):
+    return b"\x1b[41m" in last_frame(out)
+
+
+def has_yellow(out):
+    return b"\x1b[33m" in last_frame(out)
+
+
+def has_white(out):
+    return b"\x1b[47m" in last_frame(out)
+
+
+def check(name, cond):
+    print(("PASS " if cond else "FAIL ") + name)
+    if not cond:
+        failures.append(name)
+
+
+def md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# -------------------------------------------------------------- fixtures
+
+def setup_fixtures():
+    global MD5_START
+    if not os.path.exists(BIN):
+        sys.exit("binedit binary not found — run `go build -o binedit .` first")
+    if not os.path.exists(SOURCE):
+        sys.exit("test_binary.bin not found in the repo root")
+    MD5_START = md5(SOURCE)
+    shutil.copyfile(SOURCE, BASE)
+    shutil.copyfile(SOURCE, SAVED)
+    with open(SMALL, "wb") as f:
+        f.write(bytes(range(40)))
+
+
+# ----------------------------------------------------------------- tests
+
+def test_smoke():
+    out, st = run([])
+    check("smoke: q quits with exit 0", st == 0)
+    check("smoke: renders a frame", frame_count(out) >= 1)
+    check("smoke: first row is 00000000", top_addr(out) == "00000000")
+    out, st = run_startup("/nonexistent/definitely/not/here")
+    check("smoke: missing file exits non-zero", st != 0)
+
+
+def expect_error(name, keys, expected, path=None):
+    """Run a command/search that must end in the red `! expected` error."""
+    out, st = run(keys, path=path)
+    got = error_text(out)
+    check(name, got == expected and st == 0)
+    if got != expected:
+        print("    expected: %r" % expected)
+        print("    got:      %r" % got)
+
+
+def test_errors():
+    NOT_FOUND = "[" + " ".join(str(b) for b in b"zzzznomatch") + "] not found"
+    cases = [
+        ("error: bare ':'", [b":\r"], "no command"),
+        ("error: unknown command :xyz", [b":xyz\r"], "unknown command: xyz"),
+        ("error: unknown command :100", [b":100\r"], "unknown command: 100"),
+        ("error: removed :write", [b":write\r"], "unknown command: write"),
+        ("error: removed :save", [b":save\r"], "unknown command: save"),
+        ("error: ': foo' -> unknown command: foo (Fields quirk)", [b": foo\r"], "unknown command: foo"),
+        ("error: :w too few args", [b":w 0x1 0x2\r"],
+         "usage: w <0x-addr> <0x-value> <0x-size> in hex"),
+        ("error: :w address missing 0x", [b":w 100 0xab 0x2\r"],
+         "address requires 0x prefix: 100"),
+        ("error: :w value missing 0x", [b":w 0x100 ab 0x2\r"],
+         "value requires 0x prefix: ab"),
+        ("error: :w size missing 0x", [b":w 0x100 0xab 2\r"],
+         "size requires 0x prefix: 2"),
+        ("error: :w invalid hex address", [b":w 0xzz 0xab 0x2\r"],
+         'invalid address: strconv.ParseInt: parsing "zz": invalid syntax'),
+        ("error: :w out of bounds", [b":w 0xdeaddead 0x1 0x1\r"],
+         "write out of bounds"),
+        ("error: :w negative size", [b":w 0x0 0x1 0x-1\r"],
+         "write out of bounds"),
+        ("error: :w negative address", [b":w 0x-1 0x1 0x1\r"],
+         "write out of bounds"),
+        ("error: :w int64 overflow", [b":w 0x7fffffffffffffff 0x1 0x2\r"],
+         "write out of bounds"),
+        ("error: :w size > 8 (fill buffer)", [b":w 0x0 0x1 0x10\r"],
+         "size too large: max 8 bytes"),
+        ("error: goto bare :0x", [b":0x\r"],
+         'invalid address: strconv.ParseInt: parsing "": invalid syntax'),
+        ("error: goto negative", [b":0x-5\r"], "address out of bounds: 0x-5"),
+        ("error: search bare '/'", [b"/\r"], "no keyword"),
+        ("error: search invalid hex", [b"/0xzz\r"], 'invalid hex keyword: "0xzz"'),
+        ("error: search odd-length hex", [b"/0xabc\r"], 'invalid hex keyword: "0xabc"'),
+        # regression: bare /0x decodes to an EMPTY keyword; Search(data, [])
+        # would loop forever (bytes.Index always returns 0) — fuzz found this
+        ("error: search bare /0x (empty keyword hang)", [b"/0x\r"],
+         'invalid hex keyword: "0x"'),
+        ("error: search not found (%v on []byte quirk)", [b"/zzzznomatch\r"], NOT_FOUND),
+    ]
+    for name, keys, expected in cases:
+        expect_error(name, keys, expected)
+    expect_error("error: goto past EOF on small file", [b":0x20\r"],
+                 "address out of bounds: 0x20", path=SMALL)
+
+    # any keypress dismisses the error (and is consumed); the next key works
+    out, st = run([b":xyz\r", b"j", b"j"])
+    check("error: dismissed by keypress, then scroll works", st == 0
+          and not error_in_last_frame(out) and top_addr(out) == "00000010")
+
+
+def test_features():
+    # ---- scrolling (j/k/arrows, clamps, maxOffset) ----
+    out, st = run([b"j"])
+    check("scroll: j -> 00000010", st == 0 and top_addr(out) == "00000010")
+    out, st = run([b"j", b"j"])
+    check("scroll: jj -> 00000020", st == 0 and top_addr(out) == "00000020")
+    out, st = run([b"j"] * 10)
+    check("scroll: ten j -> 000000a0", st == 0 and top_addr(out) == "000000a0")
+    out, st = run([b"k"])
+    check("scroll: k clamps at 0", st == 0 and top_addr(out) == "00000000")
+    out, st = run([b"\x1b[B"])
+    check("scroll: Down arrow", st == 0 and top_addr(out) == "00000010")
+    out, st = run([b"\x1b[B", b"\x1b[A"])
+    check("scroll: Up arrow back to 0", st == 0 and top_addr(out) == "00000000")
+    out, st = run([b"j"] * 10, path=SMALL)
+    check("scroll: small file stops at last renderable row", st == 0
+          and top_addr(out) == "00000020")
+    out, st = run([b"j", b"j", b"k"], path=SMALL)
+    check("scroll: small file down then up", st == 0 and top_addr(out) == "00000010")
+
+    # ---- goto ----
+    out, st = run([b":0x100\r"])
+    check("goto: :0x100 -> top 00000100", st == 0 and top_addr(out) == "00000100")
+    out, st = run([b":0x2\r"])
+    check("goto: :0x2 snaps to row 0", st == 0 and top_addr(out) == "00000000")
+    out, st = run([b":0x105\r"])
+    check("goto: :0x105 snaps to 00000100", st == 0 and top_addr(out) == "00000100")
+    out, st = run([b":0x17\r"], path=SMALL)
+    check("goto: small :0x17 -> 00000010", st == 0 and top_addr(out) == "00000010")
+    out, st = run([b":0x100\r", b"j"])
+    check("goto: then scroll -> 00000110", st == 0 and top_addr(out) == "00000110")
+
+    # ---- command-line editing (shared by Command and Search states) ----
+    out, st = run([b":", b"a", b"b", b"c", b"\x1b[D", b"\x1b[D", b"X", b"\r"])
+    check("edit: insert at cursor -> aXbc", st == 0
+          and error_text(out) == "unknown command: aXbc")
+    out, st = run([b":", b"x"] + [b"\x7f"] * 5 + [b"\r"])
+    check("edit: backspace guard keeps the 2-byte prompt", st == 0
+          and error_text(out) == "no command")
+    out, st = run([b":", b"a", b"x", b"b", b"\x1b[D", b"\x1b[3~", b"\r"])
+    check("edit: delete at cursor -> ax", st == 0
+          and error_text(out) == "unknown command: ax")
+    out, st = run([b":", b"a", b"b"] + [b"\x1b[C"] * 5 + [b"z", b"\r"])
+    check("edit: right clamp then insert -> abz", st == 0
+          and error_text(out) == "unknown command: abz")
+    out, st = run([b":", b"a", b"b"] + [b"\x1b[D"] * 5 + [b"z", b"\r"])
+    check("edit: left clamp then insert -> zab", st == 0
+          and error_text(out) == "unknown command: zab")
+    out, st = run([b":", b"a", b"b", b"c", b"\x1b", b"j"])
+    check("edit: ESC cancels, buffer cleared, scroll works", st == 0
+          and top_addr(out) == "00000010")
+    out, st = run([b":", b"q", b"\r"])
+    check("quirk: q in Command state inserts (unknown command: q)", st == 0
+          and error_text(out) == "unknown command: q")
+
+    # ---- search ----
+    out, st = run([b"/ELF\r"])
+    check("search: /ELF red bg", st == 0 and has_red_bg(out))
+    out, st = run([b"/0x7f454c46\r"])
+    check("search: hex keyword /0x7f454c46 red bg", st == 0 and has_red_bg(out))
+    out, st = run([b"/eLf\r"])
+    got = error_text(out)
+    check("search: case-sensitive (/eLf not found, map cleared)", st == 0
+          and got is not None and got.endswith("not found") and not has_red_bg(out))
+    out, st = run([b"/ELF\r", b"/zzzznomatch\r"])
+    check("search: not-found clears previous highlights", st == 0
+          and not has_red_bg(out))
+    out, st = run([b"/ELF\r", b"/0xzz\r"])
+    check("search: parse error keeps previous highlights", st == 0
+          and has_red_bg(out))
+    out, st = run([b"/EL", b"\x1b"])
+    check("search: ESC cancels, no highlights", st == 0 and not has_red_bg(out))
+    # byte both changed and matched: yellow fg stacked on red bg
+    out, st = run([b"/0x7f45\r", b":w 0x0 0x7f 0x1\r"])
+    r = row_bytes(last_frame(out), "00000000")
+    check("highlight: changed+matched stacks yellow-on-red", st == 0
+          and r is not None and b"\x1b[41m" in r and b"\x1b[33m" in r)
+
+    # ---- :w / :s ----
+    out, st = run([b":w 0x100 0xab 0x2\r"])
+    r = row_bytes(last_frame(out), "00000100")
+    check(":w: written row turns yellow", st == 0
+          and r is not None and b"\x1b[33m" in r)
+    out, st = run([b":w 0x0 0x1 0x0\r"])
+    check(":w size 0 is a no-op (no error)", st == 0 and error_text(out) is None)
+    L = os.path.getsize(BASE)
+    out, st = run([(":w 0x%x 0x1 0x8\r" % (L - 8)).encode()])
+    check(":w exactly at EOF (addr=len-8, size=8) succeeds", st == 0
+          and error_text(out) is None)
+    expect_error(":w one past EOF (addr=len-7, size=8)",
+                 [(":w 0x%x 0x1 0x8\r" % (L - 7)).encode()], "write out of bounds")
+    out, st = run([b":w 0x100 0xab 0x2\r"] + [b"j"] * 17 + [b"k"] * 17)
+    r = row_bytes(last_frame(out), "00000100")
+    check(":w: yellow survives scroll away and back", st == 0
+          and top_addr(out) == "00000000"
+          and r is not None and b"\x1b[33m" in r)
+
+    shutil.copyfile(SOURCE, SAVED)
+    out, st = run([b":s\r"], path=SAVED)
+    check(":s without changes writes identical bytes", st == 0
+          and md5(SAVED) == MD5_START)
+
+    shutil.copyfile(SOURCE, SAVED)
+    out, st = run([b":0x200\r",
+                   b":w 0x200 0x04030201 0x4\r",
+                   b":w 0x300 0x0807060504030201 0x8\r",
+                   b":s\r"], path=SAVED)
+    saved = open(SAVED, "rb").read()
+    check(":w+:s: little-endian 4-byte fill", st == 0
+          and saved[0x200:0x204] == b"\x01\x02\x03\x04")
+    check(":w+:s: 8-byte fill", saved[0x300:0x308] == b"\x01\x02\x03\x04\x05\x06\x07\x08")
+    r2 = row_bytes(last_frame(out), "00000200")
+    r3 = row_bytes(last_frame(out), "00000300")
+    check(":w: both written rows yellow in same session", st == 0
+          and r2 is not None and b"\x1b[33m" in r2
+          and r3 is not None and b"\x1b[33m" in r3)
+
+
+def test_focus():
+    # fixture facts: "ELF" matches at 0x1 and 0x39e3c; "the" at 0x6ca0, 0x6cb2, ...
+    out, st = run([b"/ELF\r"])
+    r = row_bytes(last_frame(out), "00000000")
+    check("focus: /ELF from top focuses 0x1 (white overrides red in row 0)", st == 0
+          and top_addr(out) == "00000000"
+          and r is not None and b"\x1b[47m" in r and b"\x1b[41m" in r)
+
+    out, st = run([b"/ELF\r", b"n"])
+    r = row_bytes(last_frame(out), "00039e30")
+    check("focus: n off-screen match -> scroll, row on top (00039e30)", st == 0
+          and top_addr(out) == "00039e30"
+          and r is not None and b"\x1b[47m" in r)
+
+    out, st = run([b"/ELF\r", b"n", b"n"])
+    r = row_bytes(last_frame(out), "00000000")
+    check("focus: n past last match wraps to first", st == 0
+          and top_addr(out) == "00000000"
+          and r is not None and b"\x1b[47m" in r)
+
+    out, st = run([b"/the\r"])
+    r = row_bytes(last_frame(out), "00006ca0")
+    check("focus: submit auto-scrolls to first match below window", st == 0
+          and top_addr(out) == "00006ca0"
+          and r is not None and b"\x1b[47m" in r)
+
+    out, st = run([b"/the\r", b"n"])
+    r = row_bytes(last_frame(out), "00006cb0")
+    check("focus: n in-window moves highlight without scrolling", st == 0
+          and top_addr(out) == "00006ca0"
+          and r is not None and b"\x1b[47m" in r)
+
+    out, st = run([b"n"])
+    check("focus: n without search is a silent no-op", st == 0
+          and top_addr(out) == "00000000" and not has_white(out)
+          and error_text(out) is None)
+
+    out, st = run([b"/n\r"])
+    check("focus: 'n' stays typeable in SearchState (/n finds letter n)", st == 0
+          and error_text(out) is None and has_red_bg(out))
+
+    out, st = run([b"/zzzznomatch\r"])
+    check("focus: not-found clears focus (no white anywhere)", st == 0
+          and b"\x1b[47m" not in out)
+
+    out, st = run([b"/ELF\r", b"/0xzz\r"])
+    r = row_bytes(last_frame(out), "00000000")
+    check("focus: parse error keeps focus", st == 0
+          and r is not None and b"\x1b[47m" in r)
+
+    out, st = run([b"/ELF\r", b"p"])
+    r = row_bytes(last_frame(out), "00039e30")
+    check("focus: p from first match wraps to last (0x39e3c, row on top)", st == 0
+          and top_addr(out) == "00039e30"
+          and r is not None and b"\x1b[47m" in r)
+
+    out, st = run([b"/ELF\r", b"n", b"p"])
+    r = row_bytes(last_frame(out), "00000000")
+    check("focus: n then p round-trips back to the first match", st == 0
+          and top_addr(out) == "00000000"
+          and r is not None and b"\x1b[47m" in r)
+
+    out, st = run([b"/the\r", b"p"])
+    r = row_bytes(last_frame(out), "00485ea0")
+    check("focus: p from first 'the' match wraps to the last (0x485ea9)", st == 0
+          and top_addr(out) == "00485ea0"
+          and r is not None and b"\x1b[47m" in r)
+
+    out, st = run([b"p"])
+    check("focus: p without search is a silent no-op", st == 0
+          and top_addr(out) == "00000000" and not has_white(out)
+          and error_text(out) is None)
+
+    out, st = run([b"/p\r"])
+    r = row_bytes(last_frame(out), "00000a60")
+    # next 'p' match (0xc07) is below the window, so only the white focus shows
+    check("focus: 'p' stays typeable in SearchState (/p focuses first p at 0xa60)", st == 0
+          and error_text(out) is None
+          and r is not None and b"\x1b[47m70\x1b[49m" in r)
+
+
+def test_fuzz():
+    random.seed(42)
+    pool = [b"a", b"b", b"x", b"z", b"0", b"1", b" ", b":", b"/", b"w", b"s",
+            b"q", b"n", b"p", b"\r", b"\x1b", b"\x1b[A", b"\x1b[B", b"\x1b[C",
+            b"\x1b[D", b"\x1b[3~", b"\x7f", b"\x08", b"\t", b"\x00",
+            b"\x0c", b"\xff", b"\x80"]
+
+    def batches(n, spread):
+        # each element is 1..spread tokens coalesced into ONE write, so the
+        # app sees multi-byte reads (escape-sequence look-ahead paths included)
+        return [b"".join(random.choice(pool) for _ in range(random.randint(1, spread)))
+                for _ in range(n)]
+
+    # Invariants: no panic/goroutine dump, clean exit 0. (A session may quit
+    # early if the fuzz presses `q` in Normal state — that is legitimate, so
+    # frame counts are not enforced here.)
+    bad = []
+    sessions = 60
+    for i in range(sessions):
+        out, st = run(batches(25, 3), quiet=0.03)
+        if b"panic:" in out or b"goroutine" in out or st != 0:
+            bad.append((i, st))
+    check("fuzz: %d seeded sessions x 25 coalesced keys (no panic, exit 0)" % sessions,
+          not bad)
+    if bad:
+        print("    bad sessions: %r" % bad[:5])
+
+    out, st = run(batches(300, 6), path=SMALL, quiet=0.02)
+    check("fuzz: chaos session (300 batches x 1-6 keys) on small file", st == 0
+          and b"panic:" not in out and b"goroutine" not in out)
+
+
+def main():
+    setup_fixtures()
+    test_smoke()
+    test_errors()
+    test_features()
+    test_focus()
+    test_fuzz()
+    check("fixture: test_binary.bin md5 unchanged", md5(SOURCE) == MD5_START)
+    if failures:
+        print("\n%d failure(s): %s" % (len(failures), ", ".join(failures)))
+        sys.exit(1)
+    print("\nall checks passed")
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()
