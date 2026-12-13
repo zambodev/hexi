@@ -43,16 +43,16 @@ func newEditor(path string, data []byte) *Editor {
 
 	e.keys = map[State]map[Key]func(){
 		NormalState: {
-			'q':       e.quit,
-			3:         e.quit,
-			'j':       e.scrollDown,
-			'k':       e.scrollUp,
-			'n':       e.nextMatch,
-			'p':       e.prevMatch,
-			keyDown:   e.scrollDown,
-			keyUp:     e.scrollUp,
-			':':       e.enterCommand,
-			'/':       e.enterSearch,
+			'q':     e.quit,
+			3:       e.quit,
+			'j':     e.scrollDown,
+			'k':     e.scrollUp,
+			'n':     e.nextMatch,
+			'p':     e.prevMatch,
+			keyDown: e.scrollDown,
+			keyUp:   e.scrollUp,
+			':':     e.enterCommand,
+			'/':     e.enterSearch,
 		},
 		CommandState: {
 			27:        e.cancel,

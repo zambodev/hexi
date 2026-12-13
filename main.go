@@ -229,6 +229,12 @@ func Execute(cmdBuff []byte, e *Editor) error {
 	}
 
 	switch cmd[1] {
+	case "b":
+		e.offset = 0
+	case "e":
+		// same fill bound scrolling clamps to: the last screen is always full
+		_, height, _ := GetTermSize()
+		e.offset = max(0, len(e.data)-16*height)
 	case "w":
 		// writes go straight to the file through the shared mapping
 		if len(cmd) < 5 {

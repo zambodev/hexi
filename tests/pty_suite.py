@@ -7,7 +7,7 @@ Exit: 0 if every check passes, 1 otherwise.
 Fixtures (created at startup, in /tmp):
   /tmp/binedit_suite_base.bin   copy of the repo's test_binary.bin — the base
                                 every test runs against (same bytes everywhere)
-  /tmp/binedit_suite_saved.bin  fresh copy used by :s (save) tests only
+  /tmp/binedit_suite_saved.bin  scratch copy for direct-write (no-save) tests
   /tmp/binedit_suite_small.bin  40-byte edge-case file (clamp/bounds tests)
 
 The original test_binary.bin is only ever read (into the copies); its md5 is
@@ -41,6 +41,8 @@ SOURCE = os.path.join(REPO, "test_binary.bin")
 BASE = "/tmp/binedit_suite_base.bin"
 SAVED = "/tmp/binedit_suite_saved.bin"
 SMALL = "/tmp/binedit_suite_small.bin"
+EOF = "/tmp/binedit_suite_eof.bin"
+EMPTY = "/tmp/binedit_suite_empty.bin"
 
 MD5_START = None
 failures = []
@@ -210,6 +212,11 @@ def setup_fixtures():
     shutil.copyfile(SOURCE, SAVED)
     with open(SMALL, "wb") as f:
         f.write(bytes(range(40)))
+    # 1000 bytes with a unique marker at 900 (~6 rows before EOF); in a 24-row
+    # window a top-aligned jump to it would leave the screen half blank
+    with open(EOF, "wb") as f:
+        f.write(b"A" * 900 + b"ZZEOFMARK" + b"B" * 91)  # 1000 bytes total
+    open(EMPTY, "wb").close()  # zero-size file: no mmap, empty view
 
 
 # ----------------------------------------------------------------- tests
@@ -299,11 +306,22 @@ def test_features():
     check("scroll: Down arrow", st == 0 and top_addr(out) == "00000010")
     out, st = run([b"\x1b[B", b"\x1b[A"])
     check("scroll: Up arrow back to 0", st == 0 and top_addr(out) == "00000000")
+    # file smaller than one screen: already filled, j is a no-op (fill clamp)
     out, st = run([b"j"] * 10, path=SMALL)
-    check("scroll: small file stops at last renderable row", st == 0
-          and top_addr(out) == "00000020")
+    check("scroll: small file ignores j (screen already full)", st == 0
+          and top_addr(out) == "00000000")
     out, st = run([b"j", b"j", b"k"], path=SMALL)
-    check("scroll: small file down then up", st == 0 and top_addr(out) == "00000010")
+    check("scroll: small file down then up stays at 0", st == 0
+          and top_addr(out) == "00000000")
+    # fill clamp at the bottom: 1000-byte file, 24-row window -> full = 616
+    out, st = run([b"j"] * 50, path=EOF)
+    check("scroll: j clamps to fill bound (top 00000268, full screen)", st == 0
+          and top_addr(out) == "00000268")
+    out, st = run([b"j"] * 60, path=EOF)
+    check("scroll: further j stays clamped", st == 0 and top_addr(out) == "00000268")
+    out, st = run([b"\x1b[B"] * 50, path=EOF)
+    check("scroll: Down arrow clamps to fill bound too", st == 0
+          and top_addr(out) == "00000268")
 
     # ---- goto ----
     out, st = run([b":0x100\r"])
@@ -316,6 +334,24 @@ def test_features():
     check("goto: small :0x17 -> 00000010", st == 0 and top_addr(out) == "00000010")
     out, st = run([b":0x100\r", b"j"])
     check("goto: then scroll -> 00000110", st == 0 and top_addr(out) == "00000110")
+
+    # ---- :e / :b (jump to end/beginning) ----
+    out, st = run([b":e\r"], path=EOF)
+    check("b/e: :e clamps to fill bound (top 00000268)", st == 0
+          and top_addr(out) == "00000268" and error_text(out) is None)
+    out, st = run([b":e\r", b"k"], path=EOF)
+    check("b/e: k after :e steps back one row (top 00000258)", st == 0
+          and top_addr(out) == "00000258")
+    out, st = run([b":e\r", b"k", b":b\r"], path=EOF)
+    check("b/e: :b returns to top after scrolling away", st == 0
+          and top_addr(out) == "00000000")
+    out, st = run([b":e\r"], path=SMALL)
+    check("b/e: :e on small file stays at 0, no error", st == 0
+          and top_addr(out) == "00000000" and error_text(out) is None)
+    # empty file renders zero rows, so only assert clean exit + no error line
+    out, st = run([b":e\r", b":b\r"], path=EMPTY)
+    check("b/e: :e/:b on empty file: no error, quits cleanly", st == 0
+          and error_text(out) is None)
 
     # ---- command-line editing (shared by Command and Search states) ----
     out, st = run([b":", b"a", b"b", b"c", b"\x1b[D", b"\x1b[D", b"X", b"\r"])
@@ -363,7 +399,7 @@ def test_features():
     check("highlight: changed+matched stacks yellow-on-red", st == 0
           and r is not None and b"\x1b[41m" in r and b"\x1b[33m" in r)
 
-    # ---- :w / :s ----
+    # ---- :w (writes go straight to the file; there is no save command) ----
     out, st = run([b":w 0x100 0xab 0x2\r"])
     r = row_bytes(last_frame(out), "00000100")
     check(":w: written row turns yellow", st == 0
@@ -382,25 +418,32 @@ def test_features():
           and top_addr(out) == "00000000"
           and r is not None and b"\x1b[33m" in r)
 
-    shutil.copyfile(SOURCE, SAVED)
-    out, st = run([b":s\r"], path=SAVED)
-    check(":s without changes writes identical bytes", st == 0
-          and md5(SAVED) == MD5_START)
+    expect_error(":s is removed (unknown command)", [b":s\r"],
+                 "unknown command: s")
 
+    # writes land on disk immediately — no save step exists
     shutil.copyfile(SOURCE, SAVED)
     out, st = run([b":0x200\r",
                    b":w 0x200 0x04030201 0x4\r",
-                   b":w 0x300 0x0807060504030201 0x8\r",
-                   b":s\r"], path=SAVED)
+                   b":w 0x300 0x0807060504030201 0x8\r"], path=SAVED)
     saved = open(SAVED, "rb").read()
-    check(":w+:s: little-endian 4-byte fill", st == 0
+    check(":w: little-endian 4-byte fill on disk (no save)", st == 0
           and saved[0x200:0x204] == b"\x01\x02\x03\x04")
-    check(":w+:s: 8-byte fill", saved[0x300:0x308] == b"\x01\x02\x03\x04\x05\x06\x07\x08")
+    check(":w: 8-byte fill on disk (no save)",
+          saved[0x300:0x308] == b"\x01\x02\x03\x04\x05\x06\x07\x08")
+    check(":w: file changed on disk without any save", md5(SAVED) != MD5_START)
     r2 = row_bytes(last_frame(out), "00000200")
     r3 = row_bytes(last_frame(out), "00000300")
     check(":w: both written rows yellow in same session", st == 0
           and r2 is not None and b"\x1b[33m" in r2
           and r3 is not None and b"\x1b[33m" in r3)
+
+    # zero-size file: opens with an empty view, :w errors, q quits cleanly
+    out, st = run([b":w 0x0 0x1 0x1\r"], path=EMPTY)
+    check(":w on empty file errors", st == 0
+          and error_text(out) == "write out of bounds")
+    out, st = run([b"q"], path=EMPTY)
+    check("empty file: opens and quits cleanly", st == 0 and error_text(out) is None)
 
 
 def test_focus():
@@ -551,6 +594,28 @@ def test_bugfixes():
           and not error_in_last_frame(out) and top_addr(out) == "00000010")
 
 
+def test_priority():
+    # fill-priority: focusing a match near EOF scrolls just enough to fill
+    # the screen instead of top-aligning (616 = 1000 - 24*16)
+    out, st = run([b"/ZZEOFMARK\r"], path=EOF)
+    check("fill: near-EOF focus fills screen (top 00000268, match visible)",
+          st == 0 and top_addr(out) == "00000268" and has_white(out)
+          and not error_in_last_frame(out))
+
+    # error state: ':' switches straight into Command mode
+    out, st = run([b":xyz\r", b":0x20\r"])
+    check("priority: ':' from error enters Command (goto 0x20 works)", st == 0
+          and top_addr(out) == "00000020" and not error_in_last_frame(out))
+
+    # error state: '/' switches straight into Search mode
+    out, st = run([b":xyz\r", b"/the\r"])
+    check("priority: '/' from error enters Search (search runs)", st == 0
+          and has_white(out) and not error_in_last_frame(out))
+
+    # error state: Ctrl-C quits immediately (no trailing q needed)
+    check("priority: Ctrl-C from error quits", run_single([b":xyz\r", b"\x03"]) == 0)
+
+
 def test_fuzz():
     random.seed(42)
     pool = [b"a", b"b", b"x", b"z", b"0", b"1", b" ", b":", b"/", b"w", b"s",
@@ -590,6 +655,7 @@ def main():
     test_features()
     test_focus()
     test_bugfixes()
+    test_priority()
     test_fuzz()
     check("fixture: test_binary.bin md5 unchanged", md5(SOURCE) == MD5_START)
     if failures:
