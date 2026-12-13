@@ -14,6 +14,7 @@ const (
 	CommandState
 	SearchState
 	ErrorState
+	PopupState // generic centered popup (e.g. :h help); any key closes it
 )
 
 // Editor holds the whole editor state plus the per-state key maps:
@@ -25,6 +26,7 @@ type Editor struct {
 	offset    int
 	maxOffset int // goto error bound / focusOn floor: max(0, len(data)-17)
 	session   *Session
+	popup     []string // content lines shown while state == PopupState
 	cmdBuff   []byte
 	cursor    int
 	quitting  bool
@@ -77,6 +79,20 @@ func newEditor(path string, data []byte) *Editor {
 	}
 
 	return e
+}
+
+// openPopup shows lines in a centered popup box (PopupState); any keypress
+// closes it again. Reusable for future popups — no help-specific state here.
+func (e *Editor) openPopup(lines []string) {
+	e.popup = lines
+	e.state = PopupState
+	fmt.Print("\x1b[?25l") // hide cursor; :h comes from Command state where it was shown
+}
+
+// closePopup returns to Normal state and drops the popup content.
+func (e *Editor) closePopup() {
+	e.popup = nil
+	e.state = NormalState
 }
 
 // dismissError clears the error line; any keypress does it.
@@ -224,7 +240,8 @@ func (e *Editor) submitCommand() {
 	if err != nil {
 		e.cmdBuff = append(e.cmdBuff, err.Error()...)
 		e.state = ErrorState
-	} else {
+	} else if e.state == CommandState {
+		// don't clobber states a command set itself (e.g. :h -> PopupState)
 		e.state = NormalState
 	}
 	fmt.Print("\x1b[?25l")

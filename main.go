@@ -63,6 +63,10 @@ func PrintChunk(e *Editor) error {
 		return err
 	}
 
+	if e.state == PopupState {
+		return DrawPopup(e.popup) // clears and homes the screen itself
+	}
+
 	termHeight := maxLines
 	if e.state != NormalState {
 		maxLines--
@@ -235,6 +239,8 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		// same fill bound scrolling clamps to: the last screen is always full
 		_, height, _ := GetTermSize()
 		e.offset = max(0, len(e.data)-16*height)
+	case "h":
+		e.openPopup(HelpLines())
 	case "w":
 		// writes go straight to the file through the shared mapping
 		if len(cmd) < 5 {
@@ -301,6 +307,17 @@ func Search(data []byte, keyword []byte) []int {
 }
 
 func main() {
+	// -h/--help anywhere in the args: print the reference page and exit,
+	// before any file or terminal handling
+	for _, arg := range os.Args[1:] {
+		if arg == "-h" || arg == "--help" {
+			for _, line := range HelpLines() {
+				fmt.Println(line)
+			}
+			os.Exit(0)
+		}
+	}
+
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, "usage: binedit <file>")
 		os.Exit(1)
@@ -362,6 +379,16 @@ func main() {
 				if e.quitting {
 					break
 				}
+				continue
+			}
+
+			// Popup state: Ctrl-C quits; any other keypress closes it
+			if e.state == PopupState {
+				if k == 3 {
+					e.quitting = true
+					break
+				}
+				e.closePopup()
 				continue
 			}
 

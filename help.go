@@ -1,0 +1,33 @@
+package main
+
+// HelpLines returns the reference page shown by `binedit -h`/`--help` on the
+// CLI and by the in-app :h popup. Shared single source; keep lines short
+// (<= ~72 chars) so they fit an 80-column terminal without wrapping.
+func HelpLines() []string {
+	return []string{
+		"binedit - a vim-like hex editor",
+		"",
+		"usage: binedit <file>",
+		"",
+		"Modes:",
+		"  Normal   j/k or arrows scroll, n/p next/prev match,",
+		"           : command mode, / search mode, q quit",
+		"  Command  type a command, Enter runs it, ESC cancels",
+		"  Search   type a keyword, Enter finds it, ESC cancels",
+		"  Error    any key dismisses; : or / enter that mode",
+		"",
+		"Commands:",
+		"  :w <0xaddr> <0xvalue> <0xsize>",
+		"       write value (little-endian, max 8 bytes) to disk",
+		"  :b       jump to beginning of file",
+		"  :e       jump to end of file",
+		"  :0x<addr> go to address (snaps to its 16-byte row)",
+		"",
+		"Search:",
+		"  /text    ASCII text, case-sensitive",
+		"  /0xhex   hex bytes, e.g. /0xe002 matches e0 02",
+		"  n/p      cycle matches forward/backward (wraps)",
+		"",
+		"Press any key to close this help.",
+	}
+}
