@@ -1,11 +1,12 @@
 package main
 
 // Key is a dispatch token: regular keys are their byte value, multi-byte
-// escape sequences get constants above the byte range so they never collide.
+// escape sequences get constants above the byte range so they never collide
+// (base 256: no raw byte 0-255 can equal a motion token).
 type Key int
 
 const (
-	keyUp Key = iota + 128
+	keyUp Key = iota + 256
 	keyDown
 	keyLeft
 	keyRight

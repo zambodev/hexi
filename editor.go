@@ -44,6 +44,7 @@ func newEditor(path string, data []byte) *Editor {
 	e.keys = map[State]map[Key]func(){
 		NormalState: {
 			'q':       e.quit,
+			3:         e.quit,
 			'j':       e.scrollDown,
 			'k':       e.scrollUp,
 			'n':       e.nextMatch,
@@ -55,6 +56,7 @@ func newEditor(path string, data []byte) *Editor {
 		},
 		CommandState: {
 			27:        e.cancel,
+			3:         e.cancel,
 			127:       e.backspace,
 			8:         e.backspace,
 			keyDelete: e.deleteAt,
@@ -64,6 +66,7 @@ func newEditor(path string, data []byte) *Editor {
 		},
 		SearchState: {
 			27:        e.cancel,
+			3:         e.cancel,
 			127:       e.backspace,
 			8:         e.backspace,
 			keyDelete: e.deleteAt,

@@ -216,6 +216,10 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		if err != nil {
 			return err
 		}
+		// ParseInt accepts leading +/-; ban signs on the value operand
+		if len(cmd[3]) > 2 && (cmd[3][2] == '+' || cmd[3][2] == '-') {
+			return fmt.Errorf("value must be non-negative: %s", cmd[3])
+		}
 		value, err := parseHex(cmd[3], "value")
 		if err != nil {
 			return err
@@ -270,6 +274,10 @@ func Search(data []byte, keyword []byte) []int {
 }
 
 func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: binedit <file>")
+		os.Exit(1)
+	}
 	path := os.Args[1]
 	data, err := ReadFile(path)
 	if err != nil {
