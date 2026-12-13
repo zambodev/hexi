@@ -204,7 +204,11 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		if err != nil {
 			return err
 		}
-		if address < 0 || size < 0 || address+size > int64(len(e.data)) {
+		if size > 8 {
+			return fmt.Errorf("size too large: max 8 bytes")
+		}
+		// overflow-safe bounds: address+size can wrap int64, compare against len-size instead
+		if address < 0 || size < 0 || address > int64(len(e.data))-size {
 			return fmt.Errorf("write out of bounds")
 		}
 
