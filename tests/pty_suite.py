@@ -43,6 +43,7 @@ SAVED = "/tmp/binedit_suite_saved.bin"
 SMALL = "/tmp/binedit_suite_small.bin"
 EOF = "/tmp/binedit_suite_eof.bin"
 EMPTY = "/tmp/binedit_suite_empty.bin"
+SEP = "/tmp/binedit_suite_sep.bin"
 
 MD5_START = None
 failures = []
@@ -217,6 +218,12 @@ def setup_fixtures():
     with open(EOF, "wb") as f:
         f.write(b"A" * 900 + b"ZZEOFMARK" + b"B" * 91)  # 1000 bytes total
     open(EMPTY, "wb").close()  # zero-size file: no mmap, empty view
+    # 16 bytes with 0x22 at idx 4 and 8 — both land on hex-pane group
+    # separators (idx%4==0), exposing separator-highlight bleed
+    sep = bytearray(16)
+    sep[4] = sep[8] = 0x22
+    with open(SEP, "wb") as f:
+        f.write(bytes(sep))
 
 
 # ----------------------------------------------------------------- tests
@@ -405,6 +412,14 @@ def test_features():
     r = row_bytes(last_frame(out), "00000000")
     check("highlight: changed+matched stacks yellow-on-red", st == 0
           and r is not None and b"\x1b[41m" in r and b"\x1b[33m" in r)
+    # group separator spaces (every 4th byte) must never inherit a highlight;
+    # an opener must always be followed immediately by the hex pair
+    out, st = run([b"/0x22\r"], path=SEP)
+    check("highlight: no bg bleed onto separator space (white focus)", st == 0
+          and b"\x1b[47m22" in out and b"\x1b[47m " not in out)
+    out, st = run([b"/0x22\r", b"n"], path=SEP)
+    check("highlight: no bg bleed onto separator space (red match)", st == 0
+          and b"\x1b[41m22" in out and b"\x1b[41m " not in out)
 
     # ---- :w (writes go straight to the file; there is no save command) ----
     out, st = run([b":w 0x100 0xab 0x2\r"])

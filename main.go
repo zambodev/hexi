@@ -87,6 +87,13 @@ func PrintChunk(e *Editor) error {
 		// match, overrides red; only while the address is still a match)
 		bg, yellowFg := 0, false
 		for idx, sub := range chunk {
+			if idx > 0 && idx%4 == 0 {
+				if bg != 0 {
+					fmt.Printf("\x1b[49m")
+					bg = 0
+				}
+				fmt.Printf(" ")
+			}
 			want := 0
 			if e.session.search[colorOffset] {
 				want = 41
@@ -116,9 +123,6 @@ func PrintChunk(e *Editor) error {
 				yellowFg = false
 			}
 
-			if idx > 0 && idx%4 == 0 {
-				fmt.Printf(" ")
-			}
 			fmt.Printf("%02x", sub)
 
 			colorOffset++
