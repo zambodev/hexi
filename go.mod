@@ -1,4 +1,4 @@
-module binedit
+module hexi
 
 go 1.27.4
 

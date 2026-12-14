@@ -332,7 +332,7 @@ func main() {
 	}
 
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: binedit <file>")
+		fmt.Fprintln(os.Stderr, "usage: hexi <file>")
 		os.Exit(1)
 	}
 	path := os.Args[1]

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Reusable pty test suite for binedit.
+"""Reusable pty test suite for hexi.
 
 Run:  python3 tests/pty_suite.py
 Exit: 0 if every check passes, 1 otherwise.
 
 Fixtures (created at startup, in /tmp):
-  /tmp/binedit_suite_base.bin   copy of the repo's test_binary.bin — the base
+  /tmp/hexi_suite_base.bin   copy of the repo's test_binary.bin — the base
                                 every test runs against (same bytes everywhere)
-  /tmp/binedit_suite_saved.bin  scratch copy for direct-write (no-save) tests
-  /tmp/binedit_suite_small.bin  40-byte edge-case file (clamp/bounds tests)
+  /tmp/hexi_suite_saved.bin  scratch copy for direct-write (no-save) tests
+  /tmp/hexi_suite_small.bin  40-byte edge-case file (clamp/bounds tests)
 
 The original test_binary.bin is only ever read (into the copies); its md5 is
 verified unchanged at the end.
@@ -36,14 +36,14 @@ import termios
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BIN = os.path.join(REPO, "binedit")
+BIN = os.path.join(REPO, "hexi")
 SOURCE = os.path.join(REPO, "test_binary.bin")
-BASE = "/tmp/binedit_suite_base.bin"
-SAVED = "/tmp/binedit_suite_saved.bin"
-SMALL = "/tmp/binedit_suite_small.bin"
-EOF = "/tmp/binedit_suite_eof.bin"
-EMPTY = "/tmp/binedit_suite_empty.bin"
-SEP = "/tmp/binedit_suite_sep.bin"
+BASE = "/tmp/hexi_suite_base.bin"
+SAVED = "/tmp/hexi_suite_saved.bin"
+SMALL = "/tmp/hexi_suite_small.bin"
+EOF = "/tmp/hexi_suite_eof.bin"
+EMPTY = "/tmp/hexi_suite_empty.bin"
+SEP = "/tmp/hexi_suite_sep.bin"
 
 MD5_START = None
 failures = []
@@ -52,7 +52,7 @@ failures = []
 # ---------------------------------------------------------------- harness
 
 def run(keys, path=None, window=(24, 80), quiet=0.05):
-    """Spawn binedit on a pty, send `keys` (list of byte strings), quit,
+    """Spawn hexi on a pty, send `keys` (list of byte strings), quit,
     return (output bytes, exit status). path defaults to the base fixture."""
     path = path or BASE
     pid, fd = pty.fork()
@@ -105,7 +105,7 @@ def run(keys, path=None, window=(24, 80), quiet=0.05):
 
 
 def run_startup(path):
-    """Spawn binedit on a path without sending keys (startup-failure tests).
+    """Spawn hexi on a path without sending keys (startup-failure tests).
     Returns (output, exit status)."""
     pid, fd = pty.fork()
     if pid == 0:
@@ -205,7 +205,7 @@ def md5(path):
 def setup_fixtures():
     global MD5_START
     if not os.path.exists(BIN):
-        sys.exit("binedit binary not found — run `go build -o binedit .` first")
+        sys.exit("hexi binary not found — run `go build -o hexi .` first")
     if not os.path.exists(SOURCE):
         sys.exit("test_binary.bin not found in the repo root")
     MD5_START = md5(SOURCE)
@@ -710,7 +710,7 @@ def test_help():
     # CLI: -h/--help anywhere in the args -> page on stdout, exit 0 (no TTY
     # or existing file needed; the scan runs before any file handling)
     def cli_ok(r):
-        return (r.returncode == 0 and b"usage: binedit" in r.stdout
+        return (r.returncode == 0 and b"usage: hexi" in r.stdout
                 and b":w <0xaddr>" in r.stdout and b"panic" not in r.stderr)
 
     for flag in ("-h", "--help"):

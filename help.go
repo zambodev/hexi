@@ -1,13 +1,13 @@
 package main
 
-// HelpLines returns the reference page shown by `binedit -h`/`--help` on the
+// HelpLines returns the reference page shown by `hexi -h`/`--help` on the
 // CLI and by the in-app :h popup. Shared single source; keep lines short
 // (<= ~72 chars) so they fit an 80-column terminal without wrapping.
 func HelpLines() []string {
 	return []string{
-		"binedit - a vim-like hex editor",
+		"hexi - a vim-like hex editor",
 		"",
-		"usage: binedit <file>",
+		"usage: hexi <file>",
 		"",
 		"Modes:",
 		"  Normal   j/k or arrows scroll, n/p next/prev match,",
