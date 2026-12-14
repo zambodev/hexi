@@ -277,6 +277,13 @@ func Execute(cmdBuff []byte, e *Editor) error {
 			return fmt.Errorf("write out of bounds")
 		}
 
+		// value's literal byte length must equal size exactly — no zero padding,
+		// no truncation. Explicit zeros count: 0x00ab is a 2-byte value.
+		digits := len(cmd[2]) - 2 // "0x" prefix already validated by parseHex
+		if needed := int64((digits + 1) / 2); needed != size {
+			return fmt.Errorf("value needs %d bytes but size is %d", needed, size)
+		}
+
 		buff := make([]byte, 8)
 		binary.LittleEndian.PutUint64(buff, uint64(value))
 

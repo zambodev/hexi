@@ -429,19 +429,32 @@ def test_features():
           and b"\x1b[41m22" in out and b"\x1b[41m " not in out)
 
     # ---- :w (writes go straight to the file; there is no save command) ----
-    out, st = run([b":w 0x100 0xab 0x2\r"])
+    out, st = run([b":w 0x100 0xabab 0x2\r"])
     r = row_bytes(last_frame(out), "00000100")
     check(":w: written row turns yellow", st == 0
           and r is not None and b"\x1b[33m" in r)
-    out, st = run([b":w 0x0 0x1 0x0\r"])
-    check(":w size 0 is a no-op (no error)", st == 0 and error_text(out) is None)
+    expect_error(":w size 0 errors (length rule catches it, no longer a no-op)",
+                 [b":w 0x0 0x1 0x0\r"], "value needs 1 bytes but size is 0")
     L = os.path.getsize(BASE)
-    out, st = run([(":w 0x%x 0x1 0x8\r" % (L - 8)).encode()])
+    out, st = run([(":w 0x%x 0x0102030405060708 0x8\r" % (L - 8)).encode()])
     check(":w exactly at EOF (addr=len-8, size=8) succeeds", st == 0
           and error_text(out) is None)
     expect_error(":w one past EOF (addr=len-7, size=8)",
                  [(":w 0x%x 0x1 0x8\r" % (L - 7)).encode()], "write out of bounds")
-    out, st = run([b":w 0x100 0xab 0x2\r"] + [b"j"] * 17 + [b"k"] * 17)
+
+    # value/size length mismatch is rejected — no zero padding, no truncation;
+    # a failed write touches neither the file nor the yellow highlight
+    md5_before = md5(BASE)
+    out, st = run([b":w 0x100 0xab 0x2\r"])
+    check(":w: value shorter than size errors (no zero padding)", st == 0
+          and error_text(out) == "value needs 1 bytes but size is 2"
+          and md5(BASE) == md5_before and b"\x1b[33m" not in out)
+    out, st = run([b":w 0x200 0x1234 0x1\r"])
+    check(":w: value longer than size errors (no truncation)", st == 0
+          and error_text(out) == "value needs 2 bytes but size is 1"
+          and md5(BASE) == md5_before and b"\x1b[33m" not in out)
+
+    out, st = run([b":w 0x100 0xabab 0x2\r"] + [b"j"] * 17 + [b"k"] * 17)
     r = row_bytes(last_frame(out), "00000100")
     check(":w: yellow survives scroll away and back", st == 0
           and top_addr(out) == "00000000"
@@ -454,12 +467,21 @@ def test_features():
     shutil.copyfile(SOURCE, SAVED)
     out, st = run([b":0x200\r",
                    b":w 0x200 0x04030201 0x4\r",
-                   b":w 0x300 0x0807060504030201 0x8\r"], path=SAVED)
+                   b":w 0x300 0x0807060504030201 0x8\r",
+                   b":w 0x400 0x00a0 0x2\r",
+                   b":w 0x3e8 0x0000 0x2\r"], path=SAVED)
     saved = open(SAVED, "rb").read()
     check(":w: little-endian 4-byte fill on disk (no save)", st == 0
           and saved[0x200:0x204] == b"\x01\x02\x03\x04")
     check(":w: 8-byte fill on disk (no save)",
           saved[0x300:0x308] == b"\x01\x02\x03\x04\x05\x06\x07\x08")
+    # explicit zeros are honored, not rejected (literal byte count = size)
+    check(":w: 0x00a0 counts as its literal 2 bytes on disk", st == 0
+          and saved[0x400:0x402] == b"\xa0\x00")
+    src_at_3e8 = open(SOURCE, "rb").read()[0x3E8:0x3EA]
+    check(":w: 0x0000 zero-fills on disk (source byte was non-zero)", st == 0
+          and src_at_3e8 != b"\x00\x00"
+          and saved[0x3E8:0x3EA] == b"\x00\x00")
     check(":w: file changed on disk without any save", md5(SAVED) != MD5_START)
     r2 = row_bytes(last_frame(out), "00000200")
     r3 = row_bytes(last_frame(out), "00000300")
