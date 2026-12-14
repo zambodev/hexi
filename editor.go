@@ -282,12 +282,14 @@ func (e *Editor) submitSearch() {
 		if len(e.session.search) == 0 {
 			e.session.matches = nil
 			e.session.focus = -1
+			e.session.focusLen = 0
 			e.cmdBuff = append(e.cmdBuff, fmt.Sprintf("%v not found", keyword)...)
 			e.state = ErrorState
 		} else {
-			// white-highlight the first match at/after the current offset,
-			// wrapping to the first match when all are above the view,
-			// and auto-scroll it on top when it is off-screen
+			// white-highlight the whole first match at/after the current offset
+			// (span [focus, focus+focusLen)), wrapping to the first match when
+			// all are above the view, and auto-scroll it on top off-screen
+			e.session.focusLen = len(keyword)
 			e.session.focus = e.session.matches[0]
 			for _, m := range e.session.matches {
 				if m >= e.offset {

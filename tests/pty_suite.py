@@ -391,10 +391,17 @@ def test_features():
           and error_text(out) == "unknown command: q")
 
     # ---- search ----
+    # the focused item renders as one white run; a non-focused match stays red
+    out, st = run([b"/the\r"])
+    check("search: ASCII keyword renders red bg on non-focused in-view match",
+          st == 0 and has_red_bg(out))
+    # /ELF's only other occurrence (0x39e3c) is off-screen, so nothing red stays
     out, st = run([b"/ELF\r"])
-    check("search: /ELF red bg", st == 0 and has_red_bg(out))
+    check("search: /ELF sole visible occurrence -> whole item white, no red", st == 0
+          and has_white(out) and not has_red_bg(out))
     out, st = run([b"/0x7f454c46\r"])
-    check("search: hex keyword /0x7f454c46 red bg", st == 0 and has_red_bg(out))
+    check("search: hex keyword /0x7f454c46 focuses item white", st == 0
+          and has_white(out))
     out, st = run([b"/eLf\r"])
     got = error_text(out)
     check("search: case-sensitive (/eLf not found, map cleared)", st == 0
@@ -404,14 +411,14 @@ def test_features():
           and not has_red_bg(out))
     out, st = run([b"/ELF\r", b"/0xzz\r"])
     check("search: parse error keeps previous highlights", st == 0
-          and has_red_bg(out))
+          and has_white(out))
     out, st = run([b"/EL", b"\x1b"])
     check("search: ESC cancels, no highlights", st == 0 and not has_red_bg(out))
-    # byte both changed and matched: yellow fg stacked on red bg
+    # byte both changed and matched (and focused): yellow fg stacked on white bg
     out, st = run([b"/0x7f45\r", b":w 0x0 0x7f 0x1\r"])
     r = row_bytes(last_frame(out), "00000000")
-    check("highlight: changed+matched stacks yellow-on-red", st == 0
-          and r is not None and b"\x1b[41m" in r and b"\x1b[33m" in r)
+    check("highlight: changed+matched stacks yellow-on-white (focus)", st == 0
+          and r is not None and b"\x1b[47m" in r and b"\x1b[33m" in r)
     # group separator spaces (every 4th byte) must never inherit a highlight;
     # an opener must always be followed immediately by the hex pair
     out, st = run([b"/0x22\r"], path=SEP)
@@ -472,15 +479,22 @@ def test_focus():
     # fixture facts: "ELF" matches at 0x1 and 0x39e3c; "the" at 0x6ca0, 0x6cb2, ...
     out, st = run([b"/ELF\r"])
     r = row_bytes(last_frame(out), "00000000")
-    check("focus: /ELF from top focuses 0x1 (white overrides red in row 0)", st == 0
+    # the focused item spans ALL bytes of "ELF" @0x1-0x3: one white run in
+    # each pane, and no red left anywhere in row 0 (its only match)
+    check("focus: /ELF from top focuses 0x1 (whole item white in both panes)", st == 0
           and top_addr(out) == "00000000"
-          and r is not None and b"\x1b[47m" in r and b"\x1b[41m" in r)
+          and r is not None and b"\x1b[47m454c46\x1b[49m" in r   # hex pane run
+          and b"\x1b[47mELF\x1b[49m" in r                        # ascii pane run
+          and b"\x1b[41m" not in r)
 
     out, st = run([b"/ELF\r", b"n"])
     r = row_bytes(last_frame(out), "00039e30")
-    check("focus: n off-screen match -> scroll, row on top (00039e30)", st == 0
+    # match @0x39e3c lands at idx 12 of this row: whole 3-byte item white
+    check("focus: n off-screen match -> scroll, whole item white on top (00039e30)", st == 0
           and top_addr(out) == "00039e30"
-          and r is not None and b"\x1b[47m" in r)
+          and r is not None and b"\x1b[47m454c46" in r   # hex pane run (idx 12-14)
+          and b"\x1b[47mELF" in r                        # ascii pane run
+          and b"\x1b[41m" not in r)
 
     out, st = run([b"/ELF\r", b"n", b"n"])
     r = row_bytes(last_frame(out), "00000000")
@@ -700,7 +714,7 @@ def test_help():
     # any key closes the popup; the dump beneath returns with search intact
     out, st = run([b"/ELF\r", b":h\r", b"x"])
     check("help: any key closes popup, dump + highlight intact", st == 0
-          and top_addr(out) == "00000000" and has_red_bg(out))
+          and top_addr(out) == "00000000" and has_white(out))
 
     # Ctrl-C from the popup quits immediately (exit 0, no trailing q needed)
     check("help: Ctrl-C from popup quits", run_single([b":h\r", b"\x03"]) == 0)

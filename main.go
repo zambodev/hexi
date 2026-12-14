@@ -97,7 +97,7 @@ func PrintChunk(e *Editor) error {
 			want := 0
 			if e.session.search[colorOffset] {
 				want = 41
-				if colorOffset == e.session.focus {
+				if e.session.focused(colorOffset) {
 					want = 47
 				}
 			}
@@ -139,7 +139,7 @@ func PrintChunk(e *Editor) error {
 			want := 0
 			if e.session.search[addr+idx] {
 				want = 41
-				if addr+idx == e.session.focus {
+				if e.session.focused(addr + idx) {
 					want = 47
 				}
 			}
