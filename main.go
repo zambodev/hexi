@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,56 +18,78 @@ import (
 )
 
 // openMapped maps the whole file MAP_SHARED so reads and `:w` writes go
-// directly to the file (page cache; the kernel decides flush timing).
+// directly to the file (page cache; the kernel decides flush timing). A file
+// we lack write permission for falls back to a read-only mapping: hexi then
+// browses it normally and `:w` reports "read only file" instead of refusing
+// to open at all. writable tells the caller which mode the mapping is in.
 // The returned cleanup unmaps and closes; call it on exit.
-func openMapped(path string) ([]byte, func(), error) {
+func openMapped(path string) (data []byte, cleanup func(), writable bool, err error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	writable = true
+	if errors.Is(err, fs.ErrPermission) {
+		f, err = os.OpenFile(path, os.O_RDONLY, 0)
+		writable = false
+	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 	st, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, nil, err
+		return nil, nil, writable, err
 	}
 	if st.Size() == 0 {
 		// mmap requires a non-zero length; an empty file maps to nothing.
-		return []byte{}, func() { f.Close() }, nil
+		return []byte{}, func() { f.Close() }, writable, nil
 	}
-	data, err := unix.Mmap(int(f.Fd()), 0, int(st.Size()),
-		unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	data, err = unix.Mmap(int(f.Fd()), 0, int(st.Size()), mapProt(writable), unix.MAP_SHARED)
 	if err != nil {
 		f.Close()
-		return nil, nil, err
+		return nil, nil, writable, err
 	}
 	return data, func() {
 		unix.Munmap(data)
 		f.Close()
-	}, nil
+	}, writable, nil
+}
+
+// mapProt picks the mmap protection for a (possibly read-only) shared mapping:
+// writing a PROT_READ mapping would SIGSEGV, so gate it on writability.
+func mapProt(writable bool) int {
+	if !writable {
+		return unix.PROT_READ
+	}
+	return unix.PROT_READ | unix.PROT_WRITE
 }
 
 // openMem maps a physical memory region through /dev/mem (memtool-style).
 // addr is snapped down to its page boundary because mmap offsets must be
 // aligned; base is the mapping's actual physical start so callers can
 // translate between physical and data-relative addresses. Writes go straight
-// to hardware through the shared mapping.
-func openMem(addr, size int64) ([]byte, int64, func(), error) {
+// to hardware through the shared mapping — unless /dev/mem denies write
+// access (not root), in which case it falls back to a read-only viewer with
+// writable=false, same as openMapped.
+func openMem(addr, size int64) (data []byte, base int64, cleanup func(), writable bool, err error) {
 	f, err := os.OpenFile("/dev/mem", os.O_RDWR, 0)
+	writable = true
+	if errors.Is(err, fs.ErrPermission) {
+		f, err = os.OpenFile("/dev/mem", os.O_RDONLY, 0)
+		writable = false
+	}
 	if err != nil {
-		return nil, 0, nil, err
+		return nil, 0, nil, false, err
 	}
 	pageSize := int64(os.Getpagesize())
-	base := addr - addr%pageSize
-	data, err := unix.Mmap(int(f.Fd()), base, int(size),
-		unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	base = addr - addr%pageSize
+	data, err = unix.Mmap(int(f.Fd()), base, int(size), mapProt(writable), unix.MAP_SHARED)
 	if err != nil {
 		f.Close()
-		return nil, 0, nil, err
+		return nil, 0, nil, writable, err
 	}
 	return data, base, func() {
 		unix.Munmap(data)
 		f.Close()
-	}, nil
+	}, writable, nil
 }
 
 func GetTermSize() (int, int, error) {
@@ -282,6 +307,9 @@ func Execute(cmdBuff []byte, e *Editor) error {
 	case "h":
 		e.openPopup(HelpLines())
 	case "w":
+		if e.readOnly {
+			return fmt.Errorf("read only file")
+		}
 		// writes go straight to the file through the shared mapping
 		if len(cmd) < 4 {
 			return fmt.Errorf("usage: w <0x-addr> <0x-value> <0x-size> in hex")
@@ -416,6 +444,7 @@ func main() {
 	var data []byte
 	var cleanup func()
 	base := int64(0)
+	writable := false // set by whichever open path succeeds; gates :w via e.readOnly
 	memAddr := int64(0)
 	path := ""
 	var err error
@@ -436,10 +465,10 @@ func main() {
 		if size <= 0 {
 			flagDie("size must be positive: %s", sizeArg)
 		}
-		data, base, cleanup, err = openMem(memAddr, size)
+		data, base, cleanup, writable, err = openMem(memAddr, size)
 		path = "/dev/mem"
 	case hasFile:
-		data, cleanup, err = openMapped(positional)
+		data, cleanup, writable, err = openMapped(positional)
 		path = positional
 	default:
 		fmt.Fprintln(os.Stderr, "usage: hexi <file>")
@@ -467,6 +496,9 @@ func main() {
 	defer fmt.Print("\x1b[?25h")
 
 	e := newEditor(path, data)
+	if !writable {
+		e.readOnly = true // :w reports "read only file"; browsing/searching work as usual
+	}
 	if memSet {
 		e.base = base
 		// open on the 16-byte row containing addr (like :0x), clamped to window
@@ -480,18 +512,30 @@ func main() {
 	defer e.watch.Stop()
 
 	// stdin is read on its own goroutine so the main loop can also wake on
-	// watcher events instead of blocking in Read forever
+	// watcher events instead of blocking in Read forever. A read error means
+	// stdin is gone (hangup/IO failure): hand the main loop a nil batch to quit
+	// cleanly through the defers — terminal restore and cleanup still run,
+	// unlike the old log.Fatal here which died mid-raw-mode.
 	keys := make(chan []Key)
 	go func() {
 		buff := make([]byte, 8) // room for escape sequences (Delete is ESC [ 3 ~, 4 bytes)
 		for {
 			n, err := os.Stdin.Read(buff)
 			if err != nil {
-				log.Fatal(err) // unrecoverable stdin failure — same as the old inline read
+				keys <- nil
+				return
 			}
 			keys <- decodeKeys(buff, n)
 		}
 	}()
+
+	// Termination signals (kill, session end): leave via the normal quit path so
+	// the defers restore the terminal and show the cursor again instead of dying
+	// in raw mode. Ctrl-C itself arrives as a 0x03 byte in raw mode and is an
+	// ordinary quit key handled by the editor, never lands here.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, unix.SIGINT, unix.SIGTERM, unix.SIGHUP)
+	defer signal.Stop(sigs)
 
 	for !e.quitting {
 		if err := PrintChunk(e); err != nil {
@@ -500,12 +544,18 @@ func main() {
 
 		select {
 		case batch := <-keys:
+			if batch == nil {
+				e.quitting = true // stdin reader gave up — clean exit via defers
+				continue
+			}
 			e.handleKeys(batch)
 		case <-e.watch.Events():
 			// the mapping changed underneath (another process, DMA into /dev/mem):
 			// drop yellow for bytes whose value no longer matches — the mmap is
 			// the source of truth — then repaint via PrintChunk at loop top
 			e.session.syncChanged(e.data)
+		case <-sigs:
+			e.quitting = true // defers restore the terminal before exit
 		}
 	}
 }

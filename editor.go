@@ -22,7 +22,10 @@ const (
 // keys[state][keyToken] -> handler.
 type Editor struct {
 	path string
-	base int64 // physical start of the mapped region (memory mode); 0 for files.
+	// mapped without write permission (open fell back to read-only): browsing,
+	// search and navigation work as usual, but :w reports "read only file".
+	readOnly bool
+	base     int64 // physical start of the mapped region (memory mode); 0 for files.
 	// Displayed/command addresses are base + data-relative index.
 	data []byte // MAP_SHARED mapping of the file — `:w` writes go straight to disk
 	// dataMu guards the one concurrent pair touching data: :w writes (main

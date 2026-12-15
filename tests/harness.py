@@ -40,6 +40,7 @@ EOF = "/tmp/hexi_suite_eof.bin"
 EMPTY = "/tmp/hexi_suite_empty.bin"
 SEP = "/tmp/hexi_suite_sep.bin"
 WATCH = "/tmp/hexi_suite_watch.bin"
+RO = "/tmp/hexi_suite_ro.bin"
 
 MD5_START = None
 failures = []
@@ -271,6 +272,19 @@ def setup_fixtures():
     sep[4] = sep[8] = 0x22
     with open(SEP, "wb") as f:
         f.write(bytes(sep))
+    # read-only fixture for :w denial tests: restore perms if a previous run
+    # left it behind (a 0444 file can't be rewritten), then strip write bits.
+    # Tests relying on denied writes check os.open succeeds/fails first — when
+    # running as root the permission bits don't bind and they must skip.
+    if os.path.exists(RO):
+        os.chmod(RO, 0o644)
+        os.remove(RO)
+    with open(RO, "wb") as f:
+        f.write(bytes(range(64)))
+    try:
+        os.chmod(RO, 0o444)
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------- shared test helpers
