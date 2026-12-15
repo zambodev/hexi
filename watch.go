@@ -1,0 +1,95 @@
+package main
+
+import (
+	"hash/crc32"
+	"sync"
+	"time"
+)
+
+// watchInterval is the watcher's poll period — short enough to feel real-time,
+// long enough that a full-buffer CRC32 (<1 ms even for large mappings) costs nothing.
+const watchInterval = 100 * time.Millisecond
+
+// Watcher polls the whole MAP_SHARED buffer on a ticker and signals the main
+// loop when its contents change underneath (external writes from another process,
+// DMA into /dev/mem, …). The mapping is shared, so changed bytes are already
+// readable — no remap needed; the event just wakes the render loop.
+//
+// Concurrency rules:
+//   - The goroutine ONLY reads w.data (under mu.RLock) and sends signals. It
+//     never touches session maps or renders — all of that stays on the main
+//     goroutine to avoid Go map races / interleaved stdout writes.
+//   - mu is the same RWMutex Execute's :w branch locks while writing, so a
+//     poll can't observe a torn write mid-loop.
+type Watcher struct {
+	data   []byte
+	mu     *sync.RWMutex // guards data against :w writes (same lock as Execute)
+	events chan struct{} // change notifications for the main loop (cap 1, non-blocking send: coalesces bursts)
+	resync chan struct{} // re-baseline request after internal :w writes (non-blocking, cap 1)
+	stop   chan struct{}
+}
+
+// newWatcher starts the polling goroutine unless the mapping is empty
+// (zero-size files skip mmap — nothing to watch). mu must outlive the watcher.
+func newWatcher(data []byte, mu *sync.RWMutex) *Watcher {
+	w := &Watcher{
+		data:   data,
+		mu:     mu,
+		events: make(chan struct{}, 1),
+		resync: make(chan struct{}, 1),
+		stop:   make(chan struct{}),
+	}
+	if len(data) > 0 {
+		go w.run()
+	}
+	return w
+}
+
+func (w *Watcher) run() {
+	last := w.hash()
+	t := time.NewTicker(watchInterval)
+	defer t.Stop()
+
+	for {
+		select {
+		case <-w.stop:
+			return
+		case <-w.resync:
+			// our own :w writes must not generate events — re-baseline. (A write
+			// landing mid-hash below can still slip one redundant event past us;
+			// the cleanup pass finds matching values, so it only costs a repaint.)
+			last = w.hash()
+		case <-t.C:
+			if h := w.hash(); h != last {
+				last = h
+				select {
+				case w.events <- struct{}{}:
+				default: // an event is already pending — the main loop will re-check anyway
+				}
+			}
+		}
+	}
+}
+
+// hash CRCs the whole mapped buffer under the shared read lock.
+func (w *Watcher) hash() uint32 {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return crc32.ChecksumIEEE(w.data)
+}
+
+// Events returns the channel signaling an external data change.
+func (w *Watcher) Events() <-chan struct{} { return w.events }
+
+// Resync asks the watcher to re-baseline its hash without emitting an event;
+// non-blocking, so it is safe even after Stop or on empty mappings.
+func (w *Watcher) Resync() {
+	select {
+	case w.resync <- struct{}{}:
+	default:
+	}
+}
+
+// Stop ends the polling goroutine. Must be called before munmap — the goroutine
+// reads w.data until it observes the stop signal.
+func (w *Watcher) Stop() { close(w.stop) }

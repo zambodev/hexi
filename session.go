@@ -14,6 +14,17 @@ func (s *Session) focused(pos int) bool {
 	return s.focus >= 0 && pos >= s.focus && pos < s.focus+s.focusLen
 }
 
+// syncChanged drops entries whose byte no longer holds the recorded value —
+// i.e. overwritten externally after :w. The mmap data is the source of truth,
+// so stale yellow must not linger over it. (Delete-during-range is safe in Go.)
+func (s *Session) syncChanged(data []byte) {
+	for addr, v := range s.changed {
+		if data[addr] != v {
+			delete(s.changed, addr)
+		}
+	}
+}
+
 func newSession() *Session {
 	return &Session{
 		search:  map[int]bool{},

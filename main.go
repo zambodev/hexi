@@ -323,10 +323,15 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		buff := make([]byte, 8)
 		binary.LittleEndian.PutUint64(buff, uint64(value))
 
+		// Lock against the watcher's CRC pass so a poll can't observe a torn write;
+		// then re-baseline it — our own writes must not fire external-change events.
+		e.dataMu.Lock()
 		for i := range size {
 			e.data[address+i] = buff[i]
 			e.session.changed[int(address+i)] = buff[i]
 		}
+		e.dataMu.Unlock()
+		e.watch.Resync()
 	default:
 		return fmt.Errorf("unknown command: %s", cmd[0])
 	}
@@ -468,64 +473,38 @@ func main() {
 		idx := int(memAddr - base)
 		e.offset = min(idx-idx%16, e.maxOffset)
 	}
-	buff := make([]byte, 8) // room for escape sequences (Delete is ESC [ 3 ~, 4 bytes)
+	// Watch for external changes to the mapping; defer order matters: Stop runs
+	// before cleanup's munmap (LIFO), since the watcher reads data until stopped.
+	e.watch = newWatcher(data, &e.dataMu)
+	defer e.watch.Stop()
+
+	// stdin is read on its own goroutine so the main loop can also wake on
+	// watcher events instead of blocking in Read forever
+	keys := make(chan []Key)
+	go func() {
+		buff := make([]byte, 8) // room for escape sequences (Delete is ESC [ 3 ~, 4 bytes)
+		for {
+			n, err := os.Stdin.Read(buff)
+			if err != nil {
+				log.Fatal(err) // unrecoverable stdin failure — same as the old inline read
+			}
+			keys <- decodeKeys(buff, n)
+		}
+	}()
 
 	for !e.quitting {
 		if err := PrintChunk(e); err != nil {
 			log.Fatal(err)
 		}
 
-		n, err := os.Stdin.Read(buff)
-		if err != nil {
-			log.Fatal(err)
-		}
-
-		// stdin can deliver several bytes at once; decode and dispatch each key
-		for _, k := range decodeKeys(buff, n) {
-			// Error state: ':'/'/' switch straight into that mode, Ctrl-C
-			// quits; any other keypress just dismisses the error
-			if e.state == ErrorState {
-				switch k {
-				case ':':
-					e.dismissError()
-					e.enterCommand()
-				case '/':
-					e.dismissError()
-					e.enterSearch()
-				case 3:
-					e.dismissError()
-					e.quitting = true
-				default:
-					e.dismissError()
-				}
-				if e.quitting {
-					break
-				}
-				continue
-			}
-
-			// Popup state: Ctrl-C quits; any other keypress closes it
-			if e.state == PopupState {
-				if k == 3 {
-					e.quitting = true
-					break
-				}
-				e.closePopup()
-				continue
-			}
-
-			if fn, ok := e.keys[e.state][k]; ok {
-				fn()
-				if e.quitting {
-					break
-				}
-				continue
-			}
-
-			// unmapped byte: insert at the cursor in Command/Search states
-			if (e.state == CommandState || e.state == SearchState) && k < 128 {
-				e.insert(k)
-			}
+		select {
+		case batch := <-keys:
+			e.handleKeys(batch)
+		case <-e.watch.Events():
+			// the mapping changed underneath (another process, DMA into /dev/mem):
+			// drop yellow for bytes whose value no longer matches — the mmap is
+			// the source of truth — then repaint via PrintChunk at loop top
+			e.session.syncChanged(e.data)
 		}
 	}
 }

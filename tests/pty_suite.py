@@ -44,6 +44,7 @@ SMALL = "/tmp/hexi_suite_small.bin"
 EOF = "/tmp/hexi_suite_eof.bin"
 EMPTY = "/tmp/hexi_suite_empty.bin"
 SEP = "/tmp/hexi_suite_sep.bin"
+WATCH = "/tmp/hexi_suite_watch.bin"
 
 MD5_START = None
 failures = []
@@ -102,6 +103,52 @@ def run(keys, path=None, window=(24, 80), quiet=0.05):
         pass
     _, status = os.waitpid(pid, 0)
     return bytes(out), (os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1)
+
+
+def spawn_hexi(path, window=(24, 80)):
+    """Fork hexi on a pty (window size set after fork) — returns (pid, fd).
+    For tests that need control between key batches (e.g. the watcher)."""
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(BIN, [BIN, path])
+        os._exit(127)  # never reached unless execv failed
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", window[0], window[1], 0, 0))
+    return pid, fd
+
+
+def drain(fd, out, maxwait=0.5, quiet=0.05):
+    """Append pty output to `out` until `quiet` seconds pass or maxwait hits."""
+    end = time.time() + maxwait
+    last = time.time()
+    while time.time() < end:
+        r, _, _ = select.select([fd], [], [], 0.02)
+        if r:
+            try:
+                d = os.read(fd, 65536)
+            except OSError:
+                return
+            if not d:
+                return
+            out.extend(d)
+            last = time.time()
+        elif time.time() - last > quiet:
+            return
+
+
+def quit_hexi(pid, fd):
+    """Send q (quits directly in Normal state), drain briefly, reap the child."""
+    try:
+        os.write(fd, b"q")
+    except OSError:
+        pass
+    out = bytearray()
+    drain(fd, out, maxwait=0.3)
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    _, status = os.waitpid(pid, 0)
+    return (os.WEXITSTATUS(status) if os.WIFEXITED(status) else -1)
 
 
 def run_startup(path):
@@ -218,6 +265,7 @@ def setup_fixtures():
     with open(EOF, "wb") as f:
         f.write(b"A" * 900 + b"ZZEOFMARK" + b"B" * 91)  # 1000 bytes total
     open(EMPTY, "wb").close()  # zero-size file: no mmap, empty view
+    shutil.copyfile(SOURCE, WATCH)  # scratch copy for external-write watcher tests
     # 16 bytes with 0x22 at idx 4 and 8 — both land on hex-pane group
     # separators (idx%4==0), exposing separator-highlight bleed
     sep = bytearray(16)
@@ -742,6 +790,52 @@ def test_help():
     check("help: Ctrl-C from popup quits", run_single([b":h\r", b"\x03"]) == 0)
 
 
+def test_watch():
+    # The watcher polls every 100 ms; sleeps below are >=4 intervals so the
+    # checks never race a single poll cycle.
+    # Phase 1: change the mapping from outside while NO key is ever sent —
+    # the repaint must happen on its own.
+    pid, fd = spawn_hexi(WATCH)
+    out = bytearray()
+    drain(fd, out, maxwait=2.0)
+    before = frame_count(bytes(out))
+    # 0x100 is inside the initial view (24 rows x 16 = up to 0x17F); hexi
+    # renders bytes as consecutive %02x pairs, spaces only after every 4th byte
+    wfd = os.open(WATCH, os.O_RDWR)
+    os.pwrite(wfd, b"\xde\xad\xbe\xef", 0x100)  # visible row, no keys to hexi
+    time.sleep(0.5)
+    drain(fd, out, maxwait=1.0)
+    after = bytes(out)
+    check("watch: external write repaints without any keypress", frame_count(after) > before)
+    row = re.search(rb"00000100    (.*?)\r", last_frame(after))
+    check("watch: new bytes rendered in the dump",
+          row is not None and b"deadbeef" in row.group(1))
+    st = quit_hexi(pid, fd)
+    check("watch: session quits cleanly after a watcher repaint", st == 0)
+
+    # Phase 2: :w one byte (yellow), then overwrite that exact address
+    # externally — the yellow must drop and the mmap byte must render.
+    pid, fd = spawn_hexi(WATCH)
+    out = bytearray()
+    drain(fd, out, maxwait=2.0)
+    os.write(fd, b":w 0x80 0xaa 0x1\r")  # visible row (row 8)
+    time.sleep(0.3)
+    drain(fd, out, maxwait=0.5)
+    check("watch: :w byte shows yellow", has_yellow(out))
+    os.pwrite(wfd, b"\xbb", 0x80)  # external overwrite of the session-written byte
+    time.sleep(0.5)
+    drain(fd, out, maxwait=1.0)
+    frame = last_frame(out)
+    check("watch: overwritten :w byte loses its yellow highlight",
+          b"\x1b[33m" not in frame)
+    row = re.search(rb"00000080    (.*?)\r", frame)
+    check("watch: mmap data is the source of truth after overwrite",
+          row is not None and row.group(1).startswith(b"bb"))
+    os.close(wfd)
+    st = quit_hexi(pid, fd)
+    check("watch: second session quits cleanly", st == 0)
+
+
 def test_cli_flags():
     # -m/--memory + -s/--size memory-mode arg validation runs before any
     # file/TTY//dev/mem handling, so every misuse is testable without root.
@@ -778,6 +872,7 @@ def main():
     test_bugfixes()
     test_priority()
     test_help()
+    test_watch()
     test_cli_flags()
     test_fuzz()
     check("fixture: test_binary.bin md5 unchanged", md5(SOURCE) == MD5_START)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 )
 
 type State int
@@ -20,10 +21,15 @@ const (
 // Editor holds the whole editor state plus the per-state key maps:
 // keys[state][keyToken] -> handler.
 type Editor struct {
-	path      string
-	base      int64  // physical start of the mapped region (memory mode); 0 for files.
+	path string
+	base int64 // physical start of the mapped region (memory mode); 0 for files.
 	// Displayed/command addresses are base + data-relative index.
-	data      []byte // MAP_SHARED mapping of the file — `:w` writes go straight to disk
+	data []byte // MAP_SHARED mapping of the file — `:w` writes go straight to disk
+	// dataMu guards the one concurrent pair touching data: :w writes (main
+	// goroutine) vs the watcher's CRC reads. Everything else that reads/writes
+	// data or session maps is main-goroutine-only and needs no lock.
+	dataMu    sync.RWMutex
+	watch     *Watcher // external-change watcher; set by main before the loop starts
 	state     State
 	offset    int
 	maxOffset int // goto error bound / focusOn floor: max(0, len(data)-17)
@@ -233,6 +239,57 @@ func (e *Editor) cursorRight() {
 func (e *Editor) insert(k Key) {
 	e.cmdBuff = slices.Insert(e.cmdBuff, e.cursor, byte(k))
 	e.cursor++
+}
+
+// handleKeys dispatches one decoded stdin batch. Quitting mid-batch drops the
+// remaining tokens (same semantics as breaking out of the old inline read loop).
+func (e *Editor) handleKeys(keys []Key) {
+	for _, k := range keys {
+		// Error state: ':'/'/' switch straight into that mode, Ctrl-C
+		// quits; any other keypress just dismisses the error
+		if e.state == ErrorState {
+			switch k {
+			case ':':
+				e.dismissError()
+				e.enterCommand()
+			case '/':
+				e.dismissError()
+				e.enterSearch()
+			case 3:
+				e.dismissError()
+				e.quitting = true
+			default:
+				e.dismissError()
+			}
+			if e.quitting {
+				return
+			}
+			continue
+		}
+
+		// Popup state: Ctrl-C quits; any other keypress closes it
+		if e.state == PopupState {
+			if k == 3 {
+				e.quitting = true
+				return
+			}
+			e.closePopup()
+			continue
+		}
+
+		if fn, ok := e.keys[e.state][k]; ok {
+			fn()
+			if e.quitting {
+				return
+			}
+			continue
+		}
+
+		// unmapped byte: insert at the cursor in Command/Search states
+		if (e.state == CommandState || e.state == SearchState) && k < 128 {
+			e.insert(k)
+		}
+	}
 }
 
 func (e *Editor) submitCommand() {
