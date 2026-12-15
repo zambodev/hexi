@@ -32,7 +32,7 @@ type Editor struct {
 	watch     *Watcher // external-change watcher; set by main before the loop starts
 	state     State
 	offset    int
-	maxOffset int // goto error bound / focusOn floor: max(0, len(data)-17)
+	maxOffset int // last row start containing data — goto error bound / focusOn floor
 	session   *Session
 	popup     []string // content lines shown while state == PopupState
 	cmdBuff   []byte
@@ -43,10 +43,13 @@ type Editor struct {
 
 func newEditor(path string, data []byte) *Editor {
 	e := &Editor{
-		path:      path,
-		data:      data,
-		state:     NormalState,
-		maxOffset: max(0, len(data)-17),
+		path:  path,
+		data:  data,
+		state: NormalState,
+		// start of the last 16-byte row that contains data (Go's integer division
+		// truncates toward zero, so an empty mapping yields 0) — every row below
+		// this renders at least one byte and is a valid scroll/goto destination
+		maxOffset: (max(0, len(data)) - 1) / 16 * 16,
 		session:   newSession(),
 		cmdBuff:   make([]byte, 0, 128),
 	}

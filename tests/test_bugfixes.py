@@ -4,7 +4,8 @@
 import subprocess
 
 from harness import (BIN, check, expect_error, run, error_in_last_frame,
-                     top_addr, run_single, setup_fixtures, summarize)
+                     top_addr, error_text, run_single, setup_fixtures, summarize,
+                     SMALL, GT32)
 
 
 def test_bugfixes():
@@ -40,6 +41,15 @@ def test_bugfixes():
     out, st = run([b"/", b"\x03", b"j"])
     check("bugfix: Ctrl-C cancels Search state (j scrolls after)", st == 0
           and not error_in_last_frame(out) and top_addr(out) == "00000010")
+
+    # B5: goto reached the final row (maxOffset was len-17, one byte short of a
+    # full row): rows whose start is the last data-containing row must be accepted
+    out, st = run([b":0x20\r"], path=SMALL)  # partial final row of a 40-byte file
+    check("bugfix: goto accepts final partial row (:0x20 on 40B)", st == 0
+          and top_addr(out) == "00000020" and error_text(out) is None)
+    out, st = run([b":0x10\r"], path=GT32)   # last FULL row of a size%16==0 file
+    check("bugfix: goto accepts final full row (:0x10 on 32B)", st == 0
+          and top_addr(out) == "00000010" and error_text(out) is None)
 
 
 def main():

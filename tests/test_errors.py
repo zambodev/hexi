@@ -48,8 +48,11 @@ def test_errors():
     ]
     for name, keys, expected in cases:
         expect_error(name, keys, expected)
-    expect_error("error: goto past EOF on small file", [b":0x20\r"],
-                 "address out of bounds: 0x20", path=SMALL)
+    # goto past EOF on a 40-byte file: row start 0x30 (48) holds no data.
+    # NOTE: :0x20 used to error too (maxOffset was len-17); it is now accepted —
+    # the final-row regression check lives in test_bugfixes.py
+    expect_error("error: goto past EOF on small file", [b":0x30\r"],
+                 "address out of bounds: 0x30", path=SMALL)
 
     # any keypress dismisses the error (and is consumed); the next key works
     out, st = run([b":xyz\r", b"j", b"j"])

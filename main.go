@@ -474,7 +474,8 @@ func main() {
 		e.offset = min(idx-idx%16, e.maxOffset)
 	}
 	// Watch for external changes to the mapping; defer order matters: Stop runs
-	// before cleanup's munmap (LIFO), since the watcher reads data until stopped.
+	// before cleanup's munmap (LIFO), since the watcher reads data until stopped —
+	// and Stop itself joins the goroutine, so no CRC pass outlives it.
 	e.watch = newWatcher(data, &e.dataMu)
 	defer e.watch.Stop()
 

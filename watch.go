@@ -27,6 +27,7 @@ type Watcher struct {
 	events chan struct{} // change notifications for the main loop (cap 1, non-blocking send: coalesces bursts)
 	resync chan struct{} // re-baseline request after internal :w writes (non-blocking, cap 1)
 	stop   chan struct{}
+	done   chan struct{} // closed when run() has returned — Stop waits on it so munmap can't race a CRC pass
 }
 
 // newWatcher starts the polling goroutine unless the mapping is empty
@@ -38,14 +39,18 @@ func newWatcher(data []byte, mu *sync.RWMutex) *Watcher {
 		events: make(chan struct{}, 1),
 		resync: make(chan struct{}, 1),
 		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
 	}
 	if len(data) > 0 {
 		go w.run()
+	} else {
+		close(w.done) // no goroutine will ever run — unblock Stop right away
 	}
 	return w
 }
 
 func (w *Watcher) run() {
+	defer close(w.done)
 	last := w.hash()
 	t := time.NewTicker(watchInterval)
 	defer t.Stop()
@@ -90,6 +95,10 @@ func (w *Watcher) Resync() {
 	}
 }
 
-// Stop ends the polling goroutine. Must be called before munmap — the goroutine
-// reads w.data until it observes the stop signal.
-func (w *Watcher) Stop() { close(w.stop) }
+// Stop ends the polling goroutine and waits for it to exit, so once Stop
+// returns no read of w.data can still be in flight — munmap (cleanup) may
+// safely run after it. Must be called before munmap.
+func (w *Watcher) Stop() {
+	close(w.stop)
+	<-w.done
+}

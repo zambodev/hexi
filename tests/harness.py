@@ -35,6 +35,7 @@ SOURCE = os.path.join(REPO, "test_binary.bin")
 BASE = "/tmp/hexi_suite_base.bin"
 SAVED = "/tmp/hexi_suite_saved.bin"
 SMALL = "/tmp/hexi_suite_small.bin"
+GT32 = "/tmp/hexi_suite_gt32.bin"
 EOF = "/tmp/hexi_suite_eof.bin"
 EMPTY = "/tmp/hexi_suite_empty.bin"
 SEP = "/tmp/hexi_suite_sep.bin"
@@ -254,6 +255,10 @@ def setup_fixtures():
     shutil.copyfile(SOURCE, SAVED)
     with open(SMALL, "wb") as f:
         f.write(bytes(range(40)))
+    # exactly 2 full rows (size%16==0): the final row's start (0x10) is above
+    # the old maxOffset=len-17 bound and used to be rejected by :0x goto
+    with open(GT32, "wb") as f:
+        f.write(bytes(range(32)))
     # 1000 bytes with a unique marker at 900 (~6 rows before EOF); in a 24-row
     # window a top-aligned jump to it would leave the screen half blank
     with open(EOF, "wb") as f:
