@@ -43,6 +43,30 @@ func openMapped(path string) ([]byte, func(), error) {
 	}, nil
 }
 
+// openMem maps a physical memory region through /dev/mem (memtool-style).
+// addr is snapped down to its page boundary because mmap offsets must be
+// aligned; base is the mapping's actual physical start so callers can
+// translate between physical and data-relative addresses. Writes go straight
+// to hardware through the shared mapping.
+func openMem(addr, size int64) ([]byte, int64, func(), error) {
+	f, err := os.OpenFile("/dev/mem", os.O_RDWR, 0)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	pageSize := int64(os.Getpagesize())
+	base := addr - addr%pageSize
+	data, err := unix.Mmap(int(f.Fd()), base, int(size),
+		unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED)
+	if err != nil {
+		f.Close()
+		return nil, 0, nil, err
+	}
+	return data, base, func() {
+		unix.Munmap(data)
+		f.Close()
+	}, nil
+}
+
 func GetTermSize() (int, int, error) {
 	fd := int(os.Stdout.Fd())
 	if !term.IsTerminal(fd) {
@@ -76,13 +100,14 @@ func PrintChunk(e *Editor) error {
 
 	colorOffset := e.offset
 	addr := e.offset
+	phys := int64(e.offset) + e.base // address column: physical in memory mode
 
 	for chunk := range slices.Chunk(e.data[e.offset:], 16) {
 		if maxLines <= 0 {
 			break
 		}
 
-		fmt.Printf("%08x    ", addr)
+		fmt.Printf("%08x    ", phys)
 		// bg state machine: 0 = none, 41 = red (match), 47 = white (current
 		// match, overrides red; only while the address is still a match)
 		bg, yellowFg := 0, false
@@ -185,6 +210,7 @@ func PrintChunk(e *Editor) error {
 
 		maxLines--
 		addr += 16
+		phys += 16
 	}
 
 	if e.state != NormalState {
@@ -200,6 +226,12 @@ func PrintChunk(e *Editor) error {
 	}
 
 	return nil
+}
+
+// flagDie prints a CLI usage/parse error to stderr and exits 1.
+func flagDie(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "hexi: "+format+"\n", a...)
+	os.Exit(1)
 }
 
 func parseHex(s, name string) (int64, error) {
@@ -227,6 +259,8 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		if err != nil {
 			return err
 		}
+		// operands are physical addresses in memory mode (no-op for files)
+		address -= e.base
 		if address < 0 {
 			return fmt.Errorf("address out of bounds: %s", cmd[0])
 		}
@@ -257,6 +291,8 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		if err != nil {
 			return err
 		}
+		// operands are physical addresses in memory mode (no-op for files)
+		address -= e.base
 		// ParseInt accepts leading +/-; ban signs on the value operand
 		if len(cmd[2]) > 2 && (cmd[2][2] == '+' || cmd[2][2] == '-') {
 			return fmt.Errorf("value must be non-negative: %s", cmd[2])
@@ -331,12 +367,79 @@ func main() {
 		}
 	}
 
-	if len(os.Args) < 2 {
+	// -m/--memory <0xaddr> + -s/--size switch to /dev/mem memory mode;
+	// the first non-flag argument stays the file (extra args ignored, as before)
+	memArg, sizeArg := "", ""
+	memSet, sizeSet, hasFile := false, false, false
+	positional := ""
+	for i := 1; i < len(os.Args); i++ {
+		arg := os.Args[i]
+		switch {
+		case arg == "-m" || arg == "--memory":
+			i++
+			if i >= len(os.Args) {
+				flagDie("missing value for %s", arg)
+			}
+			memArg, memSet = os.Args[i], true
+		case strings.HasPrefix(arg, "--memory="):
+			memArg, memSet = arg[len("--memory="):], true
+		case arg == "-s" || arg == "--size":
+			i++
+			if i >= len(os.Args) {
+				flagDie("missing value for %s", arg)
+			}
+			sizeArg, sizeSet = os.Args[i], true
+		case strings.HasPrefix(arg, "--size="):
+			sizeArg, sizeSet = arg[len("--size="):], true
+		default:
+			if !hasFile {
+				positional, hasFile = arg, true
+			}
+		}
+	}
+
+	if memSet && hasFile {
+		flagDie("cannot combine a file argument with -m")
+	}
+	if sizeSet && !memSet {
+		flagDie("-s requires -m <0xaddr>")
+	}
+	if memSet && !sizeSet {
+		flagDie("usage: hexi -m <0xaddr> -s <hexsize>")
+	}
+
+	var data []byte
+	var cleanup func()
+	base := int64(0)
+	memAddr := int64(0)
+	path := ""
+	var err error
+	switch {
+	case memSet:
+		var perr error
+		memAddr, perr = parseHex(memArg, "address")
+		if perr != nil {
+			flagDie("%v", perr)
+		}
+		if memAddr < 0 {
+			flagDie("address must be non-negative: %s", memArg)
+		}
+		size, perr := parseHex(sizeArg, "size")
+		if perr != nil {
+			flagDie("%v", perr)
+		}
+		if size <= 0 {
+			flagDie("size must be positive: %s", sizeArg)
+		}
+		data, base, cleanup, err = openMem(memAddr, size)
+		path = "/dev/mem"
+	case hasFile:
+		data, cleanup, err = openMapped(positional)
+		path = positional
+	default:
 		fmt.Fprintln(os.Stderr, "usage: hexi <file>")
 		os.Exit(1)
 	}
-	path := os.Args[1]
-	data, cleanup, err := openMapped(path)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -359,6 +462,12 @@ func main() {
 	defer fmt.Print("\x1b[?25h")
 
 	e := newEditor(path, data)
+	if memSet {
+		e.base = base
+		// open on the 16-byte row containing addr (like :0x), clamped to window
+		idx := int(memAddr - base)
+		e.offset = min(idx-idx%16, e.maxOffset)
+	}
 	buff := make([]byte, 8) // room for escape sequences (Delete is ESC [ 3 ~, 4 bytes)
 
 	for !e.quitting {

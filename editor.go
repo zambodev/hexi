@@ -21,6 +21,8 @@ const (
 // keys[state][keyToken] -> handler.
 type Editor struct {
 	path      string
+	base      int64  // physical start of the mapped region (memory mode); 0 for files.
+	// Displayed/command addresses are base + data-relative index.
 	data      []byte // MAP_SHARED mapping of the file — `:w` writes go straight to disk
 	state     State
 	offset    int
