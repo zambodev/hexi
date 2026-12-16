@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"math/bits"
 	"os"
 	"os/signal"
 	"slices"
@@ -106,8 +107,48 @@ func GetTermSize() (int, int, error) {
 	return width, height, nil
 }
 
+// SGR sequences used by dumpPage — preallocated so per-byte highlight state
+// transitions are plain slice appends, not format calls.
+var (
+	sgrRed    = []byte("\x1b[41m") // red bg: search hit
+	sgrWhite  = []byte("\x1b[47m") // white bg: current match (overrides red)
+	sgrBgOff  = []byte("\x1b[49m")
+	sgrYellow = []byte("\x1b[33m") // yellow fg: byte written by :w
+	sgrFgOff  = []byte("\x1b[39m")
+)
+
+const hexDigits = "0123456789abcdef"
+
+// appendHexByte appends v as two lowercase hex digits, allocation-free.
+func appendHexByte(dst []byte, v byte) []byte {
+	return append(dst, hexDigits[v>>4], hexDigits[v&15])
+}
+
+// appendAddr appends v in lowercase hex padded to at least 8 digits (the old
+// "%08x" semantics), zero-allocation: reserve a right-aligned field, fill it
+// with zeros from the left, then overwrite its low end with the digits.
+func appendAddr(dst []byte, v uint64) []byte {
+	width := max(8, (bits.Len64(v)+3)/4)
+	start := len(dst)
+	dst = slices.Grow(dst, width)[:start+width]
+	for i := start; i < len(dst); i++ {
+		dst[i] = '0'
+	}
+	pos := start + width
+	for v > 0 {
+		pos--
+		dst[pos] = hexDigits[v&15]
+		v >>= 4
+	}
+	return dst
+}
+
+// renderBuf is dumpPage's reusable frame scratch: capacity stays at the largest
+// page ever rendered, so steady-state frames allocate nothing.
+var renderBuf []byte
+
 func PrintChunk(e *Editor) error {
-	_, maxLines, err := GetTermSize()
+	_, height, err := GetTermSize()
 	if err != nil {
 		return err
 	}
@@ -116,33 +157,53 @@ func PrintChunk(e *Editor) error {
 		return DrawPopup(e.popup) // clears and homes the screen itself
 	}
 
-	termHeight := maxLines
+	renderBuf = dumpPage(renderBuf[:0], e, height)
+	// One write per frame instead of thousands of Printf syscalls trickling a
+	// cleared screen out over time — that trickle was the visible flicker on
+	// slow hardware/links. Write errors were ignored by the old Printf calls
+	// too; same here (a dead stdout kills us at the next read anyway).
+	_, _ = os.Stdout.Write(renderBuf)
+	return nil
+}
+
+// dumpPage renders one full hex-dump page of e into dst and returns the
+// extended slice — it reuses dst's capacity across frames, so the result
+// aliases dst and is valid only until the next dumpPage call. height is the
+// total terminal row count; non-Normal states reserve the last row for the
+// command/error line. Output is byte-identical to the old fmt.Printf-based
+// renderer — golden tests in render_bench_test.go verify it against a
+// transcribed reference, and that file also benchmarks both.
+func dumpPage(dst []byte, e *Editor, height int) []byte {
+	termHeight := height
+	lines := height
 	if e.state != NormalState {
-		maxLines--
+		lines--
 	}
 
-	fmt.Print("\x1b[2J\x1b[H")
+	dst = append(dst, "\x1b[2J\x1b[H"...)
 
 	colorOffset := e.offset
 	addr := e.offset
-	phys := int64(e.offset) + e.base // address column: physical in memory mode
+	phys := uint64(int64(e.offset) + e.base) // address column: physical in memory mode
 
 	for chunk := range slices.Chunk(e.data[e.offset:], 16) {
-		if maxLines <= 0 {
+		if lines <= 0 {
 			break
 		}
 
-		fmt.Printf("%08x    ", phys)
+		dst = appendAddr(dst, phys)
+		dst = append(dst, "    "...)
+
 		// bg state machine: 0 = none, 41 = red (match), 47 = white (current
 		// match, overrides red; only while the address is still a match)
 		bg, yellowFg := 0, false
 		for idx, sub := range chunk {
 			if idx > 0 && idx%4 == 0 {
 				if bg != 0 {
-					fmt.Printf("\x1b[49m")
+					dst = append(dst, sgrBgOff...)
 					bg = 0
 				}
-				fmt.Printf(" ")
+				dst = append(dst, ' ') // group separator: close open highlights first so separators never get painted
 			}
 			want := 0
 			if e.session.search[colorOffset] {
@@ -154,36 +215,36 @@ func PrintChunk(e *Editor) error {
 			if want != bg {
 				switch want {
 				case 47:
-					fmt.Printf("\x1b[47m")
+					dst = append(dst, sgrWhite...)
 				case 41:
-					fmt.Printf("\x1b[41m")
+					dst = append(dst, sgrRed...)
 				default:
-					fmt.Printf("\x1b[49m")
+					dst = append(dst, sgrBgOff...)
 				}
 				bg = want
 			}
 
 			if _, ok := e.session.changed[colorOffset]; ok {
 				if !yellowFg {
-					fmt.Printf("\x1b[33m")
+					dst = append(dst, sgrYellow...)
 					yellowFg = true
 				}
 			} else if yellowFg {
-				fmt.Printf("\x1b[39m")
+				dst = append(dst, sgrFgOff...)
 				yellowFg = false
 			}
 
-			fmt.Printf("%02x", sub)
+			dst = appendHexByte(dst, sub)
 
 			colorOffset++
 		}
 		if bg != 0 {
-			fmt.Printf("\x1b[49m")
+			dst = append(dst, sgrBgOff...)
 		}
 		if yellowFg {
-			fmt.Printf("\x1b[39m")
+			dst = append(dst, sgrFgOff...)
 		}
-		fmt.Printf("    ")
+		dst = append(dst, "    "...)
 		abg, ayellowFg := 0, false
 		for idx, sub := range chunk {
 			want := 0
@@ -196,61 +257,68 @@ func PrintChunk(e *Editor) error {
 			if want != abg {
 				switch want {
 				case 47:
-					fmt.Printf("\x1b[47m")
+					dst = append(dst, sgrWhite...)
 				case 41:
-					fmt.Printf("\x1b[41m")
+					dst = append(dst, sgrRed...)
 				default:
-					fmt.Printf("\x1b[49m")
+					dst = append(dst, sgrBgOff...)
 				}
 				abg = want
 			}
 
 			if _, ok := e.session.changed[addr+idx]; ok {
 				if !ayellowFg {
-					fmt.Printf("\x1b[33m")
+					dst = append(dst, sgrYellow...)
 					ayellowFg = true
 				}
 			} else if ayellowFg {
-				fmt.Printf("\x1b[39m")
+				dst = append(dst, sgrFgOff...)
 				ayellowFg = false
 			}
 
 			if sub >= 32 && sub <= 127 {
-				fmt.Printf("%c", sub)
+				dst = append(dst, sub)
 			} else {
-				fmt.Printf(".")
+				dst = append(dst, '.')
 			}
 		}
 		if abg != 0 {
-			fmt.Printf("\x1b[49m")
+			dst = append(dst, sgrBgOff...)
 		}
 		if ayellowFg {
-			fmt.Printf("\x1b[39m")
+			dst = append(dst, sgrFgOff...)
 		}
-		fmt.Printf("\r")
+		dst = append(dst, '\r')
 
-		if maxLines > 1 {
-			fmt.Printf("\n")
+		if lines > 1 {
+			dst = append(dst, '\n')
 		}
 
-		maxLines--
+		lines--
 		addr += 16
 		phys += 16
 	}
 
 	if e.state != NormalState {
+		dst = append(dst, "\x1b["...)
+		dst = strconv.AppendInt(dst, int64(termHeight), 10)
+		dst = append(dst, ";1H"...)
 		if e.state == ErrorState {
-			fmt.Printf("\x1b[%d;1H\x1b[31m! %s\x1b[39m", termHeight, e.cmdBuff)
+			dst = append(dst, "\x1b[31m! "...)
+			dst = append(dst, e.cmdBuff...)
+			dst = append(dst, "\x1b[39m"...)
 		} else {
-			fmt.Printf("\x1b[%d;1H%s", termHeight, e.cmdBuff)
+			dst = append(dst, e.cmdBuff...)
 			// reposition the cursor if it sits inside the buffer
 			if e.cursor < len(e.cmdBuff) {
-				fmt.Printf("\x1b[%dD", len(e.cmdBuff)-e.cursor)
+				dst = append(dst, "\x1b["...)
+				dst = strconv.AppendUint(dst, uint64(len(e.cmdBuff)-e.cursor), 10)
+				dst = append(dst, "D"...)
 			}
 		}
 	}
 
-	return nil
+	return dst
 }
 
 // flagDie prints a CLI usage/parse error to stderr and exits 1.
