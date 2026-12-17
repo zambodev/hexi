@@ -416,8 +416,10 @@ func Execute(cmdBuff []byte, e *Editor) error {
 			return fmt.Errorf("value needs %d bytes but size is %d", needed, size)
 		}
 
-		buff := make([]byte, 8)
-		binary.LittleEndian.PutUint64(buff, uint64(value))
+		// value bytes are laid out in the running CPU's native order — files and
+		// live memory alike (little-endian on x86-64/arm; flips on BE archs)
+		var buff [8]byte
+		binary.NativeEndian.PutUint64(buff[:], uint64(value))
 
 		// Lock against the watcher's CRC pass so a poll can't observe a torn write;
 		// then re-baseline it — our own writes must not fire external-change events.

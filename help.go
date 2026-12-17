@@ -21,7 +21,7 @@ func HelpLines() []string {
 		"",
 		"Commands:",
 		"  :w <0xaddr> <0xvalue> <0xsize>",
-		"       write value (little-endian, max 8 bytes) to disk;",
+		"       write value (native byte order, max 8 bytes) to disk;",
 		"       refused on read-only files",
 		"  :b       jump to beginning of file",
 		"  :e       jump to end of file",
