@@ -2,3 +2,4 @@ __pycache__/
 AGENTS.md
 /hexi
 /testdata/test_binary.bin
+/contrib/qemu-aarch64/build/

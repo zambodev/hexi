@@ -104,6 +104,14 @@ func GetTermSize() (int, int, error) {
 		return 0, 0, err
 	}
 
+	// Serial consoles (PL011 et al.) have no window: TIOCGWINSZ succeeds with
+	// zeros there. A zero-height terminal would render an empty page, so fall
+	// back to conventional dimensions — the tty is real, just unwindowed.
+	// Genuinely tiny positive sizes are left alone (user's choice).
+	if width <= 0 || height <= 0 {
+		width, height = 80, 24
+	}
+
 	return width, height, nil
 }
 
