@@ -5,9 +5,7 @@ import (
 	"testing"
 )
 
-// Ported from tests/test_cli_flags.py — -m/--memory and -s/--size memory-mode
-// arg validation runs before any file/TTY//dev/mem handling, so every misuse is
-// testable without root. Plain subprocesses: no pty involved.
+// Arg validation runs before file/TTY//dev/mem handling — plain CLI runs suffice.
 func TestCLIFlags(t *testing.T) {
 	setupFixtures(t)
 

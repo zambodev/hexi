@@ -8,11 +8,7 @@ import (
 	"time"
 )
 
-// Ported from tests/test_fuzz.py — seeded random-input fuzz: no panics, clean
-// exits. Note: Python seeded its own `random` module; Go's math/rand produces a
-// different concrete keystroke stream for the same seed, so this is structural
-// parity (same shapes/counts/invariants), not byte-identical sequences — the
-// suite only ever asserts "no panic + exit 0" anyway.
+// Seeded random-input fuzz: no panics, clean exits.
 func TestFuzz(t *testing.T) {
 	setupFixtures(t)
 
@@ -31,7 +27,7 @@ func TestFuzz(t *testing.T) {
 		out := make([][]byte, n)
 		for i := range out {
 			var b []byte
-			k := rng.Intn(spread) + 1 // Python randint(1, spread): inclusive both ends
+			k := rng.Intn(spread) + 1 // inclusive on both ends
 			for j := 0; j < k; j++ {
 				b = append(b, pool[rng.Intn(len(pool))]...)
 			}
@@ -54,7 +50,7 @@ func TestFuzz(t *testing.T) {
 		}
 		ok(t, "fuzz: 60 seeded sessions x 25 coalesced keys (no panic, exit 0)", len(bad) == 0)
 		if len(bad) > 5 {
-			bad = bad[:5] // parity: Python printed the first 5 offenders
+			bad = bad[:5] // report at most 5 offenders
 		}
 		t.Logf("bad sessions: %v", bad)
 	})

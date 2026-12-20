@@ -2,7 +2,6 @@ package main
 
 import "testing"
 
-// Ported from tests/test_smoke.py — startup render, quit, missing-file exit.
 func TestSmoke(t *testing.T) {
 	setupFixtures(t)
 

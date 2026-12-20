@@ -1,29 +1,6 @@
 package main
 
-// Black-box pty test harness, ported from tests/harness.py (Python suite being
-// retired). Spawns the built ./hexi on a fresh /dev/ptmx with the slave as its
-// stdio, drives it with raw key bytes, and asserts against rendered frames and
-// exit status — same coverage model as the Python tests.
-//
-// Rules for every test in this package that uses the harness:
-//   - NEVER call t.Parallel(): fixtures under /tmp are shared and recreated by
-//     setupFixtures() at the start of each top-level test (mirrors the Python
-//     per-file setup_fixtures()), so tests must run single-threaded sequentially.
-//   - Call setupFixtures(t) at the top of every top-level test that needs a
-//     fixture, exactly like the old Python files did.
-//
-// Harness parity notes vs. the Python original:
-//   - Window size is set on the master BEFORE exec. The Python harness had to
-//     do it after pty.fork() because its master fd only existed post-fork (the
-//     "0x0 rows" quirk); setting winsize up-front here keeps that guarantee and
-//     removes the spawn race entirely.
-//   - No controlling tty is set for the child (Python's pty.fork does login_tty-
-//     style setup). Verified safe: hexi never opens /dev/tty, uses no job-control
-//     signals, and TIOCSWINSZ/MakeRaw ioctls don't need ctty.
-//   - exit-status convention matches Python: process exit code, or -1 if it died
-//     from a signal (harness "killed/stuck" paths also report -1; every check in
-//     the old suites only ever compares against 0 or non-zero).
-//   - Drain timing constants mirror harness.py; see the *Wait/*Gap consts below.
+// Never use t.Parallel(): setupFixtures() recreates the shared /tmp fixtures between top-level tests.
 
 import (
 	"bytes"
@@ -45,22 +22,22 @@ import (
 )
 
 const (
-	frameSep          = "\x1b[2J\x1b[H"        // PrintChunk clears the screen before every frame
-	defaultQuietGap   = 50 * time.Millisecond  // Python harness `quiet` default (fuzz overrides lower)
-	initialRenderWait = 2 * time.Second        // run(): max wait for the first frame
-	keyWait           = 500 * time.Millisecond // run(): per-key drain cap
-	startupScanWait   = 3 * time.Second        // run_startup(): total read budget
-	singleSettle      = 200 * time.Millisecond // run_single(): settle sleeps (parity)
-	reapGrace         = 100 * time.Millisecond // extra grace before declaring "never exited" (flake guard vs bare WNOHANG)
-	quitDrainWait     = 300 * time.Millisecond // quit_hexi() tail drain
-	signalTailWait    = 1 * time.Second        // signals: post-kill clean-exit drain cap
-	reapTimeout       = 3 * time.Second        // signals: reap deadline before SIGKILL
-	cliTimeout        = 5 * time.Second        // subprocess.run(timeout=5) parity
-	waitWatchdog      = 15 * time.Second       // Go-only safety net: Python's waitpid could block forever; ours can't
-	pollSlice         = 2 * time.Millisecond   // idle-poll granularity for O_NONBLOCK master reads
-	startupQuietGrace = 200 * time.Millisecond // run_startup(): grace before declaring silence final with zero output yet
+	frameSep          = "\x1b[2J\x1b[H"       // PrintChunk clears the screen before every frame
+	defaultQuietGap   = 50 * time.Millisecond // idle gap that ends a drain; fuzz tests lower it
+	initialRenderWait = 2 * time.Second
+	keyWait           = 500 * time.Millisecond
+	startupScanWait   = 3 * time.Second
+	singleSettle      = 200 * time.Millisecond
+	reapGrace         = 100 * time.Millisecond // flake guard before declaring the child "never exited"
+	quitDrainWait     = 300 * time.Millisecond
+	signalTailWait    = 1 * time.Second
+	reapTimeout       = 3 * time.Second
+	cliTimeout        = 5 * time.Second
+	waitWatchdog      = 15 * time.Second // safety net: a hung child can't wedge the suite forever
+	pollSlice         = 2 * time.Millisecond
+	startupQuietGrace = 200 * time.Millisecond // grace before declaring silence final with nothing read yet
 
-	windowRows, windowCols = 24, 80 // every suite uses the default (24, 80) terminal
+	windowRows, windowCols = 24, 80
 )
 
 var (
@@ -72,8 +49,8 @@ var (
 	fixEOF, fixEmpty        string
 	fixSep, fixWatch, fixRO string
 
-	md5Start   string // MD5 of test_binary.bin as of the latest setupFixtures (features parity: harness.MD5_START)
-	guardStart string // TestMain baseline for the run_all.sh-style integrity guard
+	md5Start   string // MD5 of test_binary.bin as recorded by setupFixtures
+	guardStart string // TestMain baseline for the fixture md5 check
 )
 
 func init() {
@@ -94,9 +71,7 @@ func init() {
 	fixRO = filepath.Join(tmp, "hexi_suite_ro.bin")
 }
 
-// TestMain rebuilds ./hexi unconditionally (decided 2026-12-18: tested bytes can
-// never diverge from sources), then enforces the run_all.sh md5 guard on
-// test_binary.bin across the whole package run.
+// TestMain rebuilds ./hexi every run (tested bytes never diverge from sources) and md5-guards the fixture across the whole package run.
 func TestMain(m *testing.M) {
 	build := exec.Command("go", "build", "-o", binPath, ".")
 	build.Dir = repoRoot
@@ -117,8 +92,7 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// ok records one named check result, mirroring harness.check(): every check in a
-// suite runs even after earlier ones fail, and failures are reported by name.
+// Named check result; later checks run even after earlier ones fail.
 func ok(t *testing.T, name string, cond bool) {
 	t.Helper()
 	if !cond {
@@ -128,20 +102,13 @@ func ok(t *testing.T, name string, cond bool) {
 
 // ------------------------------------------------------------ pty plumbing
 
-// openPtmxPair opens a fresh pseudo-terminal pair using only x/sys/unix ioctls
-// (no creack/pty dependency — the project keeps third-party deps minimal by
-// choice), mirroring Python's os.openpty(). The master is opened O_NONBLOCK and
-// all data movement on it uses raw unix.Read/unix.Write (see rawRead): Go's
-// runtime poller would otherwise swallow the non-blocking semantics and an idle
-// pty read would block forever. TIOCSPTLCK needs the pointer-taking variant —
-// the kernel dereferences its argument, so a plain value yields EFAULT.
+// openPtmxPair opens a fresh pty pair; the master is O_NONBLOCK and only ever touched via raw syscalls (see rawRead).
 func openPtmxPair() (master, slave *os.File, err error) {
 	master, err = os.OpenFile("/dev/ptmx", os.O_RDWR|syscall.O_NOCTTY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open /dev/ptmx: %w", err)
 	}
-	// TIOCSPTLCK takes an int* (the kernel dereferences the argument), so it needs
-	// the pointer variant — passing a plain value yields EFAULT ("bad address").
+	// TIOCSPTLCK takes an int*: the kernel dereferences it, else EFAULT.
 	if err := unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0); err != nil {
 		master.Close()
 		return nil, nil, fmt.Errorf("TIOCSPTLCK: %w", err)
@@ -159,16 +126,12 @@ func openPtmxPair() (master, slave *os.File, err error) {
 	return master, slave, nil
 }
 
-// ptySession is one live hexi process on its own pty. buf accumulates every
-// drained byte (parity with the Python harness's shared `out` bytearray).
 type ptySession struct {
 	cmd    *exec.Cmd
 	master *os.File
 	buf    bytes.Buffer
 }
 
-// spawnPty starts hexi <args...> on a fresh ptmx. setWinsize=false replicates
-// run_startup()'s no-window-size behavior; everything else uses (24, 80).
 func spawnPty(t *testing.T, args []string, setWinsize bool) *ptySession {
 	t.Helper()
 	master, slave, err := openPtmxPair()
@@ -186,6 +149,7 @@ func spawnPty(t *testing.T, args []string, setWinsize bool) *ptySession {
 			t.Fatalf("TIOCSWINSZ: %v", err)
 		}
 	}
+	// The window size must be set on the master before cmd.Start().
 	if err := cmd.Start(); err != nil {
 		master.Close()
 		slave.Close()
@@ -198,11 +162,7 @@ func spawnPty(t *testing.T, args []string, setWinsize bool) *ptySession {
 
 func (s *ptySession) pid() int { return s.cmd.Process.Pid }
 
-// rawRead/rawWrite move bytes via direct syscalls on the master fd, NOT os.File
-// methods. Reason: modern Go runtimes register OpenFile'd fds with the network
-// poller and serve Reads/Writes from it in deadline semantics — an idle pty then
-// blocks forever regardless of the kernel's O_NONBLOCK (verified empirically).
-// Raw syscalls keep true EAGAIN behavior, which is what the drain loops rely on.
+// O_NONBLOCK: Go's runtime poller would swallow non-blocking reads on os.File fds; raw syscalls keep true EAGAIN behavior.
 func rawRead(fd int, p []byte) (int, error) {
 	for {
 		n, err := unix.Read(fd, p)
@@ -213,8 +173,7 @@ func rawRead(fd int, p []byte) (int, error) {
 	}
 }
 
-// write sends raw bytes to the pty master. Errors are returned, not fatal —
-// callers mirror Python's try/except-break-on-write-failure behavior.
+// Errors are returned, not fatal — the caller decides what a dead session means.
 func (s *ptySession) write(p []byte) error {
 	fd := int(s.master.Fd())
 	for len(p) > 0 {
@@ -232,16 +191,12 @@ func (s *ptySession) write(p []byte) error {
 	return nil
 }
 
-// drainIn appends output until maxwait elapses in total or the stream goes idle
-// for `quiet` (Python harness drain semantics: select() with a short window, but
-// O_NONBLOCK + EAGAIN polling achieves the same). Any read error other than
-// EAGAIN (e.g. EIO once the child exits) ends the session — parity with Python's
-// OSError-break on a dead master.
+// drainIn appends output until maxwait elapses in total or the stream stays idle for `quiet`.
 func (s *ptySession) drainIn(maxwait, quiet time.Duration) {
 	fd := int(s.master.Fd())
 	start := time.Now()
 	last := start
-	scratch := make([]byte, 65536) // parity: os.read(fd, 65536)
+	scratch := make([]byte, 65536)
 	for {
 		n, err := rawRead(fd, scratch)
 		if n > 0 {
@@ -254,7 +209,7 @@ func (s *ptySession) drainIn(maxwait, quiet time.Duration) {
 			return
 		}
 		if err != nil && !errors.Is(err, syscall.EAGAIN) {
-			return // EIO/EOF/etc — the child is gone; stop reading like Python does
+			return // EIO/EOF/etc — the child is gone
 		}
 		time.Sleep(pollSlice)
 	}
@@ -262,7 +217,6 @@ func (s *ptySession) drainIn(maxwait, quiet time.Duration) {
 
 func (s *ptySession) drain(maxwait time.Duration) { s.drainIn(maxwait, defaultQuietGap) }
 
-// snapshot copies everything drained so far (parity: bytes(out)).
 func (s *ptySession) snapshot() []byte {
 	b := make([]byte, s.buf.Len())
 	copy(b, s.buf.Bytes())
@@ -271,9 +225,7 @@ func (s *ptySession) snapshot() []byte {
 
 func (s *ptySession) closeMaster() { _ = s.master.Close() }
 
-// waitStatus reaps the child like Python's os.waitpid + WEXITSTATUS: exit code,
-// or -1 if killed by a signal. watchWaitdog caps the wait (Python could block
-// forever here; a hung test suite is worse than a loud failure).
+// waitStatus reaps the child and returns its exit code, or -1 if killed by a signal.
 func (s *ptySession) waitStatus(t *testing.T) int {
 	t.Helper()
 	done := make(chan error, 1)
@@ -289,9 +241,7 @@ func (s *ptySession) waitStatus(t *testing.T) int {
 	}
 }
 
-// reapWithin waits up to timeout for the child to finish; clean reports exactly
-// Python's exited_cleanly(): ran to completion AND exit code 0. A stuck child is
-// SIGKILLed and reaped (no zombie left behind for later tests).
+// reapWithin waits up to timeout; clean means exit status 0. Stuck children are killed and reaped, leaving no zombie.
 func (s *ptySession) reapWithin(timeout time.Duration) (code int, clean bool) {
 	done := make(chan error, 1)
 	go func() { done <- s.cmd.Wait() }()
@@ -309,13 +259,12 @@ func (s *ptySession) reapWithin(timeout time.Duration) (code int, clean bool) {
 		return -1, false // signaled or unknown — not a clean exit either way
 	case <-time.After(timeout):
 		_ = s.cmd.Process.Kill()
-		<-done // bounded in practice: SIGKILL makes Wait return promptly
+		<-done // SIGKILL makes Wait return promptly
 		return -1, false
 	}
 }
 
-// quitHexi sends `q` (quits directly in Normal state), drains briefly, closes the
-// master, and reaps — parity with harness.quit_hexi().
+// quitHexi sends `q` (quits directly in Normal state), drains briefly, closes the master, and reaps.
 func (s *ptySession) quitHexi(t *testing.T) int {
 	t.Helper()
 	_ = s.write([]byte("q"))
@@ -324,8 +273,7 @@ func (s *ptySession) quitHexi(t *testing.T) int {
 	return s.waitStatus(t)
 }
 
-// exitCodeOf maps a cmd.Wait error to the Python status convention: 0 on clean
-// exit, -1 for signals/anything else non-nil.
+// exitCodeOf maps a cmd.Wait error to an exit code: 0 on clean exit, -1 for signals/anything else non-nil.
 func exitCodeOf(waitErr error) int {
 	if waitErr == nil {
 		return 0
@@ -356,8 +304,7 @@ func (c runConfig) withDefaults() runConfig {
 	return c
 }
 
-// hexiRunCfg is the workhorse behind every runner; Python's run(keys, path=...,
-// quiet=...) maps to it via runConfig.
+// hexiRunCfg is the workhorse behind every runner, driven by runConfig.
 func hexiRunCfg(t *testing.T, cfg runConfig, keys [][]byte) (out []byte, st int) {
 	t.Helper()
 	cfg = cfg.withDefaults()
@@ -366,13 +313,12 @@ func hexiRunCfg(t *testing.T, cfg runConfig, keys [][]byte) (out []byte, st int)
 	s.drainIn(initialRenderWait, cfg.quiet) // initial render
 	for _, k := range keys {
 		if s.write(k) != nil {
-			break // session died mid-keys; still run the quit sequence below (parity)
+			break // session died mid-keys; still run the quit sequence below
 		}
 		s.drainIn(keyWait, cfg.quiet)
 	}
-	// ESC returns to Normal from any mode (and dismisses errors; ignored in
-	// Normal); then q quits. The second q is a safety net in case the app was in
-	// ErrorState when the first q arrived. (Parity comment from harness.py.)
+	// ESC returns to Normal from any mode (and dismisses errors); then q quits.
+	// The second q is a safety net in case the app was still in ErrorState.
 	for _, k := range [][]byte{{0x1b}, []byte("q"), []byte("q")} {
 		if s.write(k) != nil {
 			break
@@ -383,19 +329,17 @@ func hexiRunCfg(t *testing.T, cfg runConfig, keys [][]byte) (out []byte, st int)
 	return s.snapshot(), s.waitStatus(t)
 }
 
-// hexiRun: Python run(keys) — base fixture, default window/quiet.
+// hexiRun: base fixture, default window/quiet.
 func hexiRun(t *testing.T, keys [][]byte) ([]byte, int) {
 	return hexiRunCfg(t, runConfig{}, keys)
 }
 
-// hexiRunOn: Python run(keys, path=...) on a specific fixture.
+// hexiRunOn: same, on a specific fixture path.
 func hexiRunOn(t *testing.T, path string, keys [][]byte) ([]byte, int) {
 	return hexiRunCfg(t, runConfig{path: path}, keys)
 }
 
-// hexiRunStartup: Python run_startup(path) — no window size set (parity), read
-// until the first idle gap or EOF within startupScanWait; for startup-failure
-// tests. Returns (output, status).
+// hexiRunStartup: no window size set; reads until the first idle gap or EOF within startupScanWait. For startup-failure tests; returns (output, status).
 func hexiRunStartup(t *testing.T, path string) ([]byte, int) {
 	t.Helper()
 	s := spawnPty(t, []string{path}, false)
@@ -411,7 +355,7 @@ func hexiRunStartup(t *testing.T, path string) ([]byte, int) {
 			continue
 		}
 		if got || time.Since(start) >= startupQuietGrace {
-			break // first idle tick after output — or a long silence up front (parity: Python breaks on its select timeout)
+			break // first idle tick after output — or a long silence up front
 		}
 		_ = err // EAGAIN while waiting for the app to say anything; loop handles it via pollSlice below
 		time.Sleep(pollSlice)
@@ -420,14 +364,12 @@ func hexiRunStartup(t *testing.T, path string) ([]byte, int) {
 	return s.snapshot(), s.waitStatus(t)
 }
 
-// hexiRunSingle: Python run_single(keys) on the base fixture — sends ONLY keys,
-// then waits for the app to exit on its own (no trailing ESC/q safety net).
-// Returns -1 if the app never exited (it gets SIGKILLed, like the Python None).
+// hexiRunSingle: sends ONLY keys, then waits for the app to exit on its own (no trailing ESC/q safety net). Returns -1 if it never exits (it gets SIGKILLed).
 func hexiRunSingle(t *testing.T, keys [][]byte) int {
 	t.Helper()
 	s := spawnPty(t, []string{fixBase}, true)
 	time.Sleep(singleSettle)                  // let startup defers settle
-	s.drainIn(2*time.Second, defaultQuietGap) // initial frame (result discarded; parity)
+	s.drainIn(2*time.Second, defaultQuietGap) // initial frame (result discarded)
 	for _, k := range keys {
 		if s.write(k) != nil {
 			break
@@ -449,9 +391,7 @@ func hexiRunSingle(t *testing.T, keys [][]byte) int {
 	}
 }
 
-// hexiCLI runs hexi as a plain subprocess — pipes, NO pty (parity with the
-// Python suites' subprocess.run calls for CLI validation/help paths, which run
-// before any file/TTY handling). 5s timeout like Python's timeout=5.
+// hexiCLI runs hexi as a plain subprocess — pipes, no pty; 5s timeout.
 func hexiCLI(t *testing.T, args ...string) (stdout, stderr []byte, code int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), cliTimeout)
@@ -465,15 +405,14 @@ func hexiCLI(t *testing.T, args ...string) (stdout, stderr []byte, code int) {
 		if !errors.As(err, &ee) {
 			t.Fatalf("hexi %v failed to run: %v", args, err) // timeout/startup failure, not an exit code
 		}
-		code = exitCodeOf(err) // -1 if the ctx timeout killed it → checks fail loudly, as Python's TimeoutExpired did
+		code = exitCodeOf(err) // -1 if the ctx timeout killed it → checks fail loudly
 	} else {
 		code = 0
 	}
 	return so.Bytes(), se.Bytes(), code
 }
 
-// expectError: Python harness.expect_error(name, keys, expected, path=...) —
-// runs a command that must end in the red `! expected` error and exit 0.
+// expectError: runs a command that must end in the red `! want` error and exit 0.
 func expectError(t *testing.T, name string, cfg runConfig, keys [][]byte, want string) {
 	t.Helper()
 	out, st := hexiRunCfg(t, cfg, keys)
@@ -501,8 +440,7 @@ func lastFrame(out []byte) []byte {
 
 func frameCount(out []byte) int { return bytes.Count(out, []byte(frameSep)) }
 
-// topAddr returns the address rendered on the first row of the last frame, or ""
-// (Python: None; all old checks compare against literal addresses).
+// topAddr returns the address rendered on the first row of the last frame, or "".
 func topAddr(out []byte) string {
 	m := reTopAddr.FindSubmatch(lastFrame(out))
 	if m == nil {
@@ -522,9 +460,7 @@ func rowBytes(scope []byte, addrHex string) ([]byte, bool) {
 	return m[1], true
 }
 
-// findErrors returns every red `! …` command-bar error in the whole output. The
-// harness's trailing q dismisses a pending error, so error text may only exist in
-// earlier frames — always search the entire output (parity comment from harness.py).
+// findErrors returns every red `! …` command-bar error in the whole output. The trailing q dismisses a pending error, so error text may exist only in earlier frames — always search the entire output.
 func findErrors(out []byte) []string {
 	ms := reFindError.FindAllSubmatchIndex(out, -1)
 	res := make([]string, 0, len(ms))
@@ -534,7 +470,7 @@ func findErrors(out []byte) []string {
 	return res
 }
 
-// errorText is the last error shown anywhere in the output, or "" (Python None).
+// errorText is the last error shown anywhere in the output, or "".
 func errorText(out []byte) string {
 	es := findErrors(out)
 	if len(es) == 0 {
@@ -590,15 +526,13 @@ func rangeBytes(n int) []byte {
 	return b
 }
 
-// setupFixtures recreates every fixture fresh — exact parity with Python's
-// per-file setup_fixtures(). Safe to call at the start of each top-level test
-// because tests run sequentially (never t.Parallel()).
+// setupFixtures recreates every fixture fresh. Safe to call at the start of each top-level test because tests run sequentially (never t.Parallel()).
 func setupFixtures(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat(sourceBinary); err != nil {
 		t.Fatalf("testdata/test_binary.bin not found: %v", err)
 	}
-	md5Start = md5File(sourceBinary) // features parity: harness.MD5_START
+	md5Start = md5File(sourceBinary)
 
 	copyFile(sourceBinary, fixBase)  // base every test runs against (same bytes everywhere)
 	copyFile(sourceBinary, fixSaved) // scratch copy for direct-write (no-save) tests
@@ -608,8 +542,7 @@ func setupFixtures(t *testing.T) {
 	if err := os.WriteFile(fixSmall, rangeBytes(40), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// exactly 2 full rows (size%16==0): the final row's start (0x10) is above the
-	// old maxOffset=len-17 bound and used to be rejected by :0x goto
+	// exactly 2 full rows (size%16==0): the final row's start is 0x10
 	if err := os.WriteFile(fixGT32, rangeBytes(32), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -642,5 +575,5 @@ func setupFixtures(t *testing.T) {
 	if err := os.WriteFile(fixRO, rangeBytes(64), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_ = os.Chmod(fixRO, 0o444) // best effort, like the Python harness
+	_ = os.Chmod(fixRO, 0o444) // best effort; writeDenied() below is the real gate
 }

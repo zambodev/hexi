@@ -22,7 +22,7 @@ jobs:
         with:
           go-version-file: go.mod # toolchain comes from the go directive (1.27.x)
 
-      - name: Verify (gofmt + vet; explicit "." paths — see AGENTS.md for why not ./...)
+      - name: Verify (gofmt + vet)
         run: |
           out=$(gofmt -l *.go); [ -z "$out" ] || { echo "not gofmt-clean:"; echo "$out"; exit 1; }
           go vet .

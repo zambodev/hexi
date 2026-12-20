@@ -247,8 +247,7 @@ func (e *Editor) insert(k Key) {
 	e.cursor++
 }
 
-// handleKeys dispatches one decoded stdin batch. Quitting mid-batch drops the
-// remaining tokens (same semantics as breaking out of the old inline read loop).
+// handleKeys dispatches one decoded stdin batch; quitting mid-batch drops the remaining tokens.
 func (e *Editor) handleKeys(keys []Key) {
 	for _, k := range keys {
 		// Error state: ':'/'/' switch straight into that mode, Ctrl-C

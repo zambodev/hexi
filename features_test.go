@@ -8,12 +8,7 @@ import (
 	"testing"
 )
 
-// Ported from tests/test_features.py — scrolling, goto/b-e jumps, command-line
-// editing, search, highlights, :w writes. Checks run strictly in Python's order:
-// some assert on file md5 state that earlier :w checks mutate, so nothing here
-// may be reordered or parallelized. NB the on-disk byte patterns below are the
-// native-endian layout (README's "little-endian" wording is stale drift; check
-// names kept verbatim for parity with the Python suite).
+// Order matters: later checks assert on file state that earlier :w writes mutate, so nothing here may be reordered or parallelized. On-disk value bytes use native byte order (README's "little-endian" wording is stale).
 func TestFeatures(t *testing.T) {
 	setupFixtures(t)
 
@@ -244,7 +239,7 @@ func TestFeatures(t *testing.T) {
 		r, found := rowBytes(lastFrame(out), "00000100")
 		ok(t, ":w: written row yellow", st == 0 && found && bytes.Contains(r, []byte("\x1b[33m")))
 	})
-	expectError(t, ":w size 0 errors (length rule catches it, no longer a no-op)", runConfig{}, [][]byte{[]byte(":w 0x0 0x1 0x0\r")}, "value needs 1 bytes but size is 0")
+	expectError(t, ":w size 0 errors (length rule catches it)", runConfig{}, [][]byte{[]byte(":w 0x0 0x1 0x0\r")}, "value needs 1 bytes but size is 0")
 
 	fi, err := os.Stat(fixBase)
 	if err != nil {
@@ -257,9 +252,7 @@ func TestFeatures(t *testing.T) {
 	})
 	expectError(t, ":w one past EOF (addr=len-7, size=8)", runConfig{}, [][]byte{[]byte(fmt.Sprintf(":w 0x%x 0x1 0x8\r", l-7))}, "write out of bounds")
 
-	// value/size length mismatch is rejected — no zero padding, no truncation;
-	// a failed write touches neither the file nor the yellow highlight. md5Before
-	// intentionally snapshots AFTER the earlier successful :w writes (Python order).
+	// value/size length mismatch is rejected — no zero padding, no truncation; a failed write touches neither the file nor the yellow highlight. md5Before snapshots AFTER the earlier successful :w writes above.
 	md5Before := md5File(fixBase)
 	t.Run(":w: value shorter than size errors (no zero padding)", func(t *testing.T) {
 		out, st := hexiRun(t, [][]byte{[]byte(":w 0x100 0xab 0x2\r")})
@@ -287,8 +280,7 @@ func TestFeatures(t *testing.T) {
 
 	expectError(t, ":s is removed (unknown command)", runConfig{}, [][]byte{[]byte(":s\r")}, "unknown command: s")
 
-	// writes land on disk immediately — no save step exists. Fresh copy of the
-	// pristine source into fixSaved (parity: shutil.copyfile(SOURCE, SAVED)).
+	// writes land on disk immediately — no save step exists. Fresh copy of the pristine source into fixSaved.
 	copyFile(sourceBinary, fixSaved)
 	var savedOut []byte
 	t.Run(":w disk-write battery", func(t *testing.T) {
@@ -303,7 +295,7 @@ func TestFeatures(t *testing.T) {
 		ok(t, ":w: session exits cleanly", st == 0)
 	})
 
-	saved, err := os.ReadFile(fixSaved) // parity: open(SAVED,"rb").read() AFTER the run
+	saved, err := os.ReadFile(fixSaved) // read after the write battery above
 	if err != nil {
 		t.Fatalf("read saved fixture: %v", err)
 	}
@@ -320,7 +312,7 @@ func TestFeatures(t *testing.T) {
 		ok(t, ":w: literal zero-counted bytes", bytes.Equal(savedBytes(0x400, 2), []byte("\xa0\x00")))
 	})
 	t.Run(":w: 0x0000 zero-fills on disk (source byte was non-zero)", func(t *testing.T) {
-		src, err := os.ReadFile(sourceBinary) // parity: SOURCE read for the pre-state assertion
+		src, err := os.ReadFile(sourceBinary) // pre-state assertion reads the pristine source
 		if err != nil {
 			t.Fatalf("read source binary: %v", err)
 		}

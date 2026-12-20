@@ -7,16 +7,11 @@ import (
 	"time"
 )
 
-// Ported from tests/test_watch.py — the external-change watcher: repaint without
-// any keypress, and a :w yellow highlight that drops when the mmap byte is
-// overwritten externally. The poller runs every 100 ms; sleeps below are >=4
-// intervals so checks never race a single poll cycle.
+// Watcher poll interval is 100 ms; the sleeps below span >=4 intervals, so no check races a poll cycle.
 func TestWatch(t *testing.T) {
 	setupFixtures(t)
 
-	// one writer fd shared by BOTH sessions (parity: Python keeps wfd open from
-	// phase 1 through phase 2's os.close(wfd))
-	wfd, err := os.OpenFile(fixWatch, os.O_RDWR, 0)
+	wfd, err := os.OpenFile(fixWatch, os.O_RDWR, 0) // shared by both sessions; closed only at the end
 	if err != nil {
 		t.Fatalf("open watch fixture: %v", err)
 	}

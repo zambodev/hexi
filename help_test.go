@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// Ported from tests/test_help.py — CLI -h/--help pages and the in-app :h popup.
 func TestHelp(t *testing.T) {
 	setupFixtures(t)
 

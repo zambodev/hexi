@@ -132,9 +132,7 @@ func appendHexByte(dst []byte, v byte) []byte {
 	return append(dst, hexDigits[v>>4], hexDigits[v&15])
 }
 
-// appendAddr appends v in lowercase hex padded to at least 8 digits (the old
-// "%08x" semantics), zero-allocation: reserve a right-aligned field, fill it
-// with zeros from the left, then overwrite its low end with the digits.
+// appendAddr appends v in lowercase hex padded to at least 8 digits, zero-allocation.
 func appendAddr(dst []byte, v uint64) []byte {
 	width := max(8, (bits.Len64(v)+3)/4)
 	start := len(dst)
@@ -166,21 +164,16 @@ func PrintChunk(e *Editor) error {
 	}
 
 	renderBuf = dumpPage(renderBuf[:0], e, height)
-	// One write per frame instead of thousands of Printf syscalls trickling a
-	// cleared screen out over time — that trickle was the visible flicker on
-	// slow hardware/links. Write errors were ignored by the old Printf calls
-	// too; same here (a dead stdout kills us at the next read anyway).
+	// ONE write per frame — thousands of small writes after the clear-screen sequence trickle out visibly and flicker.
 	_, _ = os.Stdout.Write(renderBuf)
 	return nil
 }
 
 // dumpPage renders one full hex-dump page of e into dst and returns the
-// extended slice — it reuses dst's capacity across frames, so the result
-// aliases dst and is valid only until the next dumpPage call. height is the
-// total terminal row count; non-Normal states reserve the last row for the
-// command/error line. Output is byte-identical to the old fmt.Printf-based
-// renderer — golden tests in render_bench_test.go verify it against a
-// transcribed reference, and that file also benchmarks both.
+// extended slice — it reuses dst's capacity, so the result aliases dst and is
+// valid only until the next call. height is the terminal row count; non-Normal
+// states reserve the last row for the command/error line. Golden tests in
+// render_bench_test.go pin the exact output bytes.
 func dumpPage(dst []byte, e *Editor, height int) []byte {
 	termHeight := height
 	lines := height
@@ -589,11 +582,7 @@ func main() {
 	e.watch = newWatcher(data, &e.dataMu)
 	defer e.watch.Stop()
 
-	// stdin is read on its own goroutine so the main loop can also wake on
-	// watcher events instead of blocking in Read forever. A read error means
-	// stdin is gone (hangup/IO failure): hand the main loop a nil batch to quit
-	// cleanly through the defers — terminal restore and cleanup still run,
-	// unlike the old log.Fatal here which died mid-raw-mode.
+	// stdin is read on its own goroutine so the main loop can wake on watcher events too. A read error means stdin is gone: hand the loop a nil batch to quit cleanly through the defers (terminal restore and cleanup still run).
 	keys := make(chan []Key)
 	go func() {
 		buff := make([]byte, 8) // room for escape sequences (Delete is ESC [ 3 ~, 4 bytes)

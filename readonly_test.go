@@ -8,14 +8,12 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Ported from tests/test_readonly.py — a file we may not write still opens for
-// browsing, and `:w` is refused with the red `! read only file` error (nothing
-// lands on disk). Skipped when running as root: permission bits don't bind.
+// Unwritable files still open for browsing; :w is refused. Skips under root.
 func TestReadonly(t *testing.T) {
 	setupFixtures(t)
 
 	if !writeDenied() {
-		t.Skipf("writes to %s are not denied (root?)", fixRO) // parity: Python prints SKIP and summarize() exits 0 without running the checks
+		t.Skipf("writes to %s are not denied (root?)", fixRO)
 	}
 
 	// opens and renders normally despite mode 0444
@@ -36,12 +34,11 @@ func TestReadonly(t *testing.T) {
 	ok(t, "readonly: refused :w left the file untouched", bytes.Equal(got, rangeBytes(64)))
 }
 
-// writeDenied reports whether opening the RO fixture for writing actually fails
-// here (parity with test_readonly.py's write_denied()).
+// writeDenied reports whether opening the RO fixture for writing actually fails here.
 func writeDenied() bool {
 	fd, err := unix.Open(fixRO, unix.O_WRONLY, 0)
 	if err != nil {
-		return true // PermissionError in Python
+		return true // denied
 	}
 	unix.Close(fd)
 	return false

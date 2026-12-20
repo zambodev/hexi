@@ -7,9 +7,7 @@ import (
 	"time"
 )
 
-// Ported from tests/test_signals.py — SIGINT/SIGTERM/SIGHUP and a stdin EOF
-// (pty master closed underneath) must leave through the normal quit path — exit
-// 0, deferred terminal restore ran — instead of dying abruptly in raw mode.
+// Signals and stdin EOF must leave via the normal quit path: exit 0, tty restored.
 func TestSignals(t *testing.T) {
 	setupFixtures(t)
 
@@ -17,12 +15,12 @@ func TestSignals(t *testing.T) {
 		t.Run("signals: "+name, func(t *testing.T) {
 			s := spawnPty(t, []string{fixBase}, true)
 			s.drain(500 * time.Millisecond) // initial frame (harness drain default maxwait)
-			time.Sleep(singleSettle / 2)    // let startup defers settle (cursor hidden): 100ms parity
+			time.Sleep(singleSettle / 2)    // let startup defers settle (cursor hidden)
 			if err := syscall.Kill(s.pid(), sig); err != nil {
 				t.Fatalf("kill %s: %v", name, err)
 			}
 			s.drain(signalTailWait) // clean-exit tail: the deferred cursor restore
-			s.closeMaster()         // parity: try/except-close then reap
+			s.closeMaster()         // stdin EOF underneath
 			code, clean := s.reapWithin(reapTimeout)
 			ok(t, "signals: "+name+" exits cleanly (status 0)", clean && code == 0)
 

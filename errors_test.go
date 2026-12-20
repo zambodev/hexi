@@ -6,12 +6,10 @@ import (
 	"testing"
 )
 
-// Ported from tests/test_errors.py — every command-bar error message and dismissal.
 func TestErrors(t *testing.T) {
 	setupFixtures(t)
 
-	// Python: "[" + " ".join(str(b) for b in b"zzzznomatch") + "] not found"
-	nm := []byte("zzzznomatch")
+	nm := []byte("zzzznomatch") // notFound below mirrors hexi's error format
 	parts := make([]string, len(nm))
 	for i, b := range nm {
 		parts[i] = strconv.Itoa(int(b))
@@ -55,8 +53,6 @@ func TestErrors(t *testing.T) {
 	}
 
 	// goto past EOF on a 40-byte file: row start 0x30 (48) holds no data.
-	// NOTE: :0x20 used to error too (maxOffset was len-17); it is now accepted —
-	// the final-row regression check lives in test_bugfixes.go
 	t.Run("error: goto past EOF on small file", func(t *testing.T) {
 		expectError(t, "error: goto past EOF on small file", runConfig{path: fixSmall}, [][]byte{[]byte(":0x30\r")}, "address out of bounds: 0x30")
 	})

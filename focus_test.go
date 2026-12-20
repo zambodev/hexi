@@ -5,10 +5,7 @@ import (
 	"testing"
 )
 
-// Ported from tests/test_focus.py — n/p match cycling and whole-item white
-// highlight spans. Fixture facts (hello-world ELF, 0x3e50 bytes): "ELF" occurs
-// only at 0x1; "printf" at 0x482/0x34cc; "__gmon_start__" at 0x4c6/0x34ec; the
-// GLIBC pair sits inside row 0x490 (0x493, 0x49f); "Hello world!" sole @0x2004.
+// n/p match cycling and whole-item white highlight spans. Fixture facts (hello-world ELF, 0x3e50 bytes): "ELF" occurs only at 0x1; "printf" at 0x482/0x34cc; "__gmon_start__" at 0x4c6/0x34ec; the GLIBC pair sits inside row 0x490 (0x493, 0x49f); "Hello world!" sole @0x2004.
 func TestFocus(t *testing.T) {
 	setupFixtures(t)
 
@@ -63,8 +60,7 @@ func TestFocus(t *testing.T) {
 	})
 
 	runCheck("focus: not-found clears focus (no white anywhere)", [][]byte{[]byte("/zzzznomatch\r")}, func(out []byte, st int) {
-		// NB: whole-output scope here (parity), not last-frame — ANY white run
-		// anywhere in the session invalidates this check
+		// NB: whole-output scope here, not last-frame — ANY white run anywhere invalidates this check
 		ok(t, "focus: not-found clears focus", st == 0 && !bytes.Contains(out, []byte("\x1b[47m")))
 	})
 

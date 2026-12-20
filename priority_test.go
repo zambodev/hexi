@@ -2,8 +2,6 @@ package main
 
 import "testing"
 
-// Ported from tests/test_priority.py — ':'/'/' priority from ErrorState, fill
-// priority near EOF, and Ctrl-C from the error state.
 func TestPriority(t *testing.T) {
 	setupFixtures(t)
 

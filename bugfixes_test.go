@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// Ported from tests/test_bugfixes.py — CLI usage, inert high bytes, signed
-// operands, Ctrl-C handling.
 func TestBugfixes(t *testing.T) {
 	setupFixtures(t)
 
@@ -17,7 +15,7 @@ func TestBugfixes(t *testing.T) {
 			code == 1 && bytes.Contains(stderr, []byte("usage")) && !bytes.Contains(stderr, []byte("panic")))
 	})
 
-	// B2: raw bytes 0x80-0x84 are inert (used to dispatch as keyUp..keyDelete)
+	// B2: raw bytes 0x80-0x84 are inert
 	t.Run("bugfix: high bytes 0x81-0x84 cause no phantom motion", func(t *testing.T) {
 		out, st := hexiRun(t, [][]byte{{0x81}, {0x82}, {0x83}, {0x84}})
 		ok(t, "bugfix: high bytes 0x81-0x84 cause no phantom motion", st == 0 && topAddr(out) == "00000000")

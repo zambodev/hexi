@@ -2,20 +2,10 @@ package main
 
 // Rendering benchmarks and byte-exactness golden tests for dumpPage.
 //
-// Run the benchmarks (no TTY needed — they call dumpPage directly):
-//   go test -run '^$' -bench . -benchtime=0.3s
-// The golden tests run with plain `go test ./...` or via run_all-style CI:
-//   go test -run TestDumpPageMatchesReference
+//   go test -run '^$' -bench . -benchtime=0.3s          # benchmarks, no TTY needed
+//   go test -run TestDumpPageMatchesReference .        # golden test
 //
-// referenceDump below is a verbatim transcription of the old fmt.Printf-based
-// page renderer (the code PrintChunk used before dumpPage existed). It serves
-// two purposes:
-//  1. Golden tests prove dumpPage's output is byte-identical to it, in every
-//     editor state (plain, highlighted, error line, command line, empty data).
-//  2. Benchmarked side by side with dumpPage, it measures what the old path
-//     cost: fmt formatting CPU plus one Write per Printf — which in production
-//     was one unbuffered syscall each (~6–8k syscalls trickling out per
-//     64-row frame after \x1b[2J had already cleared the screen: the flicker).
+// referenceDump below is a naive baseline renderer (one fmt.Fprint per cell/segment): the golden tests pin dumpPage's exact output against it in every editor state; the benchmarks measure both shapes side by side.
 
 import (
 	"fmt"
@@ -25,8 +15,7 @@ import (
 	"testing"
 )
 
-// referenceDump reproduces the pre-dumpPage renderer exactly. Every Fprintf
-// call here corresponds to one fmt.Printf in the old code = one write syscall.
+// referenceDump renders one page via individual Fprintf calls — one Write per call.
 func referenceDump(w io.Writer, e *Editor, height int) {
 	termHeight := height
 	maxLines := height
@@ -164,8 +153,7 @@ func referenceDump(w io.Writer, e *Editor, height int) {
 	}
 }
 
-// countingWriter drops everything but counts bytes and Write calls (≈ Printf
-// calls in the old renderer = syscalls per frame).
+// countingWriter drops everything but counts bytes and Write calls (= write syscalls).
 type countingWriter struct {
 	bytes  int
 	writes int
@@ -264,8 +252,7 @@ func BenchmarkDumpPage(b *testing.B) {
 	}
 }
 
-// BenchmarkReference benchmarks the old fmt.Printf renderer shape (into a
-// counting sink): reports syscalls-equivalent writes per frame alongside bytes.
+// BenchmarkReference measures the naive baseline renderer: writes and bytes per frame.
 func BenchmarkReference(b *testing.B) {
 	for _, tc := range []struct {
 		name   string
@@ -295,8 +282,7 @@ func BenchmarkReference(b *testing.B) {
 	}
 }
 
-// TestDumpPageMatchesReference proves dumpPage is byte-identical to the old
-// renderer across editor states — the refactor must not shift a single byte.
+// TestDumpPageMatchesReference pins dumpPage's output byte-for-byte against referenceDump across editor states.
 func TestDumpPageMatchesReference(t *testing.T) {
 	golden := benchData(2048) // 128 rows: taller than every test page below
 

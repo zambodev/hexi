@@ -14,8 +14,7 @@ const (
 )
 
 // decodeKeys converts raw stdin bytes into key tokens. Escape sequences are
-// consumed by look-ahead; a lone ESC or a sequence split across reads decodes
-// as ESC itself, preserving the old per-byte semantics.
+// consumed by look-ahead; a lone ESC or sequence split across reads decodes as ESC itself.
 func decodeKeys(buff []byte, n int) []Key {
 	keys := make([]Key, 0, n)
 
