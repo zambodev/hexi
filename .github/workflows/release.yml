@@ -20,9 +20,9 @@ jobs:
             runs-on: ubuntu-24.04-arm
     runs-on: ${{ matrix.runs-on }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod # toolchain comes from the go directive (1.27.x)
 
@@ -38,7 +38,7 @@ jobs:
       - name: Test (~70 s)
         run: go test -count=1 .
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hexi-linux-${{ matrix.goarch }}
           path: hexi-linux-${{ matrix.goarch }}
@@ -49,7 +49,12 @@ jobs:
     permissions:
       contents: write # create the Release and upload its assets
     steps:
-      - uses: actions/download-artifact@v4
+      # gh CLI needs git context even to just *create* a release (it resolves
+      # owner/repo from the local remote) — an artifact-only workspace fails with
+      # "fatal: not a git repository". Checkout is at the tag's commit anyway.
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
         with:
           pattern: hexi-linux-*
           path: dist
