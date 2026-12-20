@@ -1,0 +1,73 @@
+name: release
+
+# Only on tag pushes — this repo's tags are plain semver (first one is 0.1.0,
+# no v prefix), but any tag fires the workflow. Builds + verifies + tests
+# natively on both architectures, then attaches the two binaries to a GitHub
+# Release named after the tag.
+on:
+  push:
+    tags: ["*"]
+
+jobs:
+  build-test:
+    strategy:
+      matrix:
+        include:
+          - goarch: amd64
+            runs-on: ubuntu-latest
+          # native ARM runner: the pty suites run at full speed, no qemu-user
+          - goarch: arm64
+            runs-on: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runs-on }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod # toolchain comes from the go directive (1.27.x)
+
+      - name: Verify (gofmt + vet; explicit "." paths — see AGENTS.md for why not ./...)
+        run: |
+          out=$(gofmt -l *.go); [ -z "$out" ] || { echo "not gofmt-clean:"; echo "$out"; exit 1; }
+          go vet .
+
+      # the pty suites' TestMain rebuilds ./hexi itself; this artifact is for the release
+      - name: Build
+        run: go build -o hexi-linux-${{ matrix.goarch }} .
+
+      - name: Test (~70 s)
+        run: go test -count=1 .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hexi-linux-${{ matrix.goarch }}
+          path: hexi-linux-${{ matrix.goarch }}
+
+  release:
+    needs: build-test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the Release and upload its assets
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hexi-linux-*
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: cd dist && sha256sum hexi-linux-amd64 hexi-linux-arm64 > SHA256SUMS.txt
+
+      # gh CLI is preinstalled on the runners; tag must already exist (it triggered us).
+      # Re-pushing a tag that already has a release fails here by design — delete the
+      # old release first if you need to redo one.
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            dist/hexi-linux-amd64 \
+            dist/hexi-linux-arm64 \
+            dist/SHA256SUMS.txt \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
