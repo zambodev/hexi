@@ -1,9 +1,5 @@
 name: release
 
-# Only on tag pushes — this repo's tags are plain semver (first one is 0.1.0,
-# no v prefix), but any tag fires the workflow. Builds + verifies + tests
-# natively on both architectures, then attaches the two binaries to a GitHub
-# Release named after the tag.
 on:
   push:
     tags: ["*"]
@@ -49,9 +45,6 @@ jobs:
     permissions:
       contents: write # create the Release and upload its assets
     steps:
-      # gh CLI needs git context even to just *create* a release (it resolves
-      # owner/repo from the local remote) — an artifact-only workspace fails with
-      # "fatal: not a git repository". Checkout is at the tag's commit anyway.
       - uses: actions/checkout@v7
 
       - uses: actions/download-artifact@v8
@@ -63,9 +56,6 @@ jobs:
       - name: Checksums
         run: cd dist && sha256sum hexi-linux-amd64 hexi-linux-arm64 > SHA256SUMS.txt
 
-      # gh CLI is preinstalled on the runners; tag must already exist (it triggered us).
-      # Re-pushing a tag that already has a release fails here by design — delete the
-      # old release first if you need to redo one.
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
