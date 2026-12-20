@@ -22,7 +22,7 @@ func TestPriority(t *testing.T) {
 
 	// error state: '/' switches straight into Search mode
 	t.Run("priority: '/' from error enters Search (search runs)", func(t *testing.T) {
-		out, st := hexiRun(t, [][]byte{[]byte(":xyz\r"), []byte("/the\r")})
+		out, st := hexiRun(t, [][]byte{[]byte(":xyz\r"), []byte("/printf\r")})
 		ok(t, "priority: '/' from error enters Search", st == 0 && hasWhite(out) && !errorInLastFrame(out))
 	})
 

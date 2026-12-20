@@ -188,11 +188,12 @@ func TestFeatures(t *testing.T) {
 
 	// ---- search ----
 	// the focused item renders as one white run; a non-focused match stays red
+	// (the GLIBC pair @0x493/0x49f shares row 0x490, so both are in view)
 	t.Run("search: ASCII keyword renders red bg on non-focused in-view match", func(t *testing.T) {
-		out, st := hexiRun(t, [][]byte{[]byte("/the\r")})
+		out, st := hexiRun(t, [][]byte{[]byte("/GLIBC\r")})
 		ok(t, "search: red bg on non-focused match", st == 0 && hasRedBg(out))
 	})
-	// /ELF's only other occurrence (0x39e3c) is off-screen, so nothing red stays
+	// this fixture's single ELF occurrence is the magic @0x1 — all white, no red
 	t.Run("search: /ELF sole visible occurrence -> whole item white, no red", func(t *testing.T) {
 		out, st := hexiRun(t, [][]byte{[]byte("/ELF\r")})
 		ok(t, "search: /ELF white no red", st == 0 && hasWhite(out) && !hasRedBg(out))

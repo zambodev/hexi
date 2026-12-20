@@ -6,8 +6,9 @@ import (
 )
 
 // Ported from tests/test_focus.py — n/p match cycling and whole-item white
-// highlight spans. Fixture facts: "ELF" matches at 0x1 and 0x39e3c; "the" at
-// 0x6ca0, 0x6cb2, ...
+// highlight spans. Fixture facts (hello-world ELF, 0x3e50 bytes): "ELF" occurs
+// only at 0x1; "printf" at 0x482/0x34cc; "__gmon_start__" at 0x4c6/0x34ec; the
+// GLIBC pair sits inside row 0x490 (0x493, 0x49f); "Hello world!" sole @0x2004.
 func TestFocus(t *testing.T) {
 	setupFixtures(t)
 
@@ -28,12 +29,13 @@ func TestFocus(t *testing.T) {
 			!bytes.Contains(r, []byte("\x1b[41m")))
 	})
 
-	runCheck("focus: n off-screen match -> scroll, whole item white on top (00039e30)", [][]byte{[]byte("/ELF\r"), []byte("n")}, func(out []byte, st int) {
-		r, found := rowBytes(lastFrame(out), "00039e30")
-		// match @0x39e3c lands at idx 12 of this row: whole 3-byte item white
-		ok(t, "focus: n off-screen match scrolls", st == 0 && topAddr(out) == "00039e30" && found &&
-			bytes.Contains(r, []byte("\x1b[47m454c46")) && // hex pane run (idx 12-14)
-			bytes.Contains(r, []byte("\x1b[47mELF")) && // ascii pane run
+	runCheck("focus: n off-screen match -> scroll, whole item white on top (000034c0)", [][]byte{[]byte("/printf\r"), []byte("n")}, func(out []byte, st int) {
+		r, found := rowBytes(lastFrame(out), "000034c0")
+		// match @0x34cc lands at idx 12 of this row; the first four matched bytes
+		// ('prin') are one white run per pane — 'tf' continues on the next row
+		ok(t, "focus: n off-screen match scrolls", st == 0 && topAddr(out) == "000034c0" && found &&
+			bytes.Contains(r, []byte("\x1b[47m7072696e")) && // hex pane run (idx 12-15)
+			bytes.Contains(r, []byte("\x1b[47mprin")) && // ascii pane run
 			!bytes.Contains(r, []byte("\x1b[41m")))
 	})
 
@@ -42,14 +44,14 @@ func TestFocus(t *testing.T) {
 		ok(t, "focus: n past last match wraps to first", st == 0 && topAddr(out) == "00000000" && found && bytes.Contains(r, []byte("\x1b[47m")))
 	})
 
-	runCheck("focus: submit auto-scrolls to first match below window", [][]byte{[]byte("/the\r")}, func(out []byte, st int) {
-		r, found := rowBytes(lastFrame(out), "00006ca0")
-		ok(t, "focus: submit auto-scrolls", st == 0 && topAddr(out) == "00006ca0" && found && bytes.Contains(r, []byte("\x1b[47m")))
+	runCheck("focus: submit auto-scrolls to first match below window", [][]byte{[]byte("/Hello world!\r")}, func(out []byte, st int) {
+		r, found := rowBytes(lastFrame(out), "00002000")
+		ok(t, "focus: submit auto-scrolls", st == 0 && topAddr(out) == "00002000" && found && bytes.Contains(r, []byte("\x1b[47m")))
 	})
 
-	runCheck("focus: n in-window moves highlight without scrolling", [][]byte{[]byte("/the\r"), []byte("n")}, func(out []byte, st int) {
-		r, found := rowBytes(lastFrame(out), "00006cb0")
-		ok(t, "focus: n in-window no-scroll", st == 0 && topAddr(out) == "00006ca0" && found && bytes.Contains(r, []byte("\x1b[47m")))
+	runCheck("focus: n in-window moves highlight without scrolling", [][]byte{[]byte("/GLIBC\r"), []byte("n")}, func(out []byte, st int) {
+		r, found := rowBytes(lastFrame(out), "00000490")
+		ok(t, "focus: n in-window no-scroll", st == 0 && topAddr(out) == "00000490" && found && bytes.Contains(r, []byte("\x1b[47m")))
 	})
 
 	runCheck("focus: n without search is a silent no-op", [][]byte{[]byte("n")}, func(out []byte, st int) {
@@ -71,9 +73,9 @@ func TestFocus(t *testing.T) {
 		ok(t, "focus: parse error keeps focus", st == 0 && found && bytes.Contains(r, []byte("\x1b[47m")))
 	})
 
-	runCheck("focus: p from first match wraps to last (0x39e3c, row on top)", [][]byte{[]byte("/ELF\r"), []byte("p")}, func(out []byte, st int) {
-		r, found := rowBytes(lastFrame(out), "00039e30")
-		ok(t, "focus: p wraps to last", st == 0 && topAddr(out) == "00039e30" && found && bytes.Contains(r, []byte("\x1b[47m")))
+	runCheck("focus: p from first match wraps to last (0x34cc, row on top)", [][]byte{[]byte("/printf\r"), []byte("p")}, func(out []byte, st int) {
+		r, found := rowBytes(lastFrame(out), "000034c0")
+		ok(t, "focus: p wraps to last", st == 0 && topAddr(out) == "000034c0" && found && bytes.Contains(r, []byte("\x1b[47m")))
 	})
 
 	runCheck("focus: n then p round-trips back to the first match", [][]byte{[]byte("/ELF\r"), []byte("n"), []byte("p")}, func(out []byte, st int) {
@@ -81,18 +83,18 @@ func TestFocus(t *testing.T) {
 		ok(t, "focus: n then p round-trips", st == 0 && topAddr(out) == "00000000" && found && bytes.Contains(r, []byte("\x1b[47m")))
 	})
 
-	runCheck("focus: p from first 'the' match wraps to the last (0x485ea9)", [][]byte{[]byte("/the\r"), []byte("p")}, func(out []byte, st int) {
-		r, found := rowBytes(lastFrame(out), "00485ea0")
-		ok(t, "focus: p on 'the' wraps to last", st == 0 && topAddr(out) == "00485ea0" && found && bytes.Contains(r, []byte("\x1b[47m")))
+	runCheck("focus: p from first '__gmon_start__' wraps to the last (0x34ec)", [][]byte{[]byte("/__gmon_start__\r"), []byte("p")}, func(out []byte, st int) {
+		r, found := rowBytes(lastFrame(out), "000034e0")
+		ok(t, "focus: p on '__gmon_start__' wraps to last", st == 0 && topAddr(out) == "000034e0" && found && bytes.Contains(r, []byte("\x1b[47m")))
 	})
 
 	runCheck("focus: p without search is a silent no-op", [][]byte{[]byte("p")}, func(out []byte, st int) {
 		ok(t, "focus: p without search no-op", st == 0 && topAddr(out) == "00000000" && !hasWhite(out) && errorText(out) == "")
 	})
 
-	runCheck("focus: 'p' stays typeable in SearchState (/p focuses first p at 0xa60)", [][]byte{[]byte("/p\r")}, func(out []byte, st int) {
-		r, found := rowBytes(lastFrame(out), "00000a60")
-		// next 'p' match (0xc07) is below the window, so only the white focus shows
+	runCheck("focus: 'p' stays typeable in SearchState (/p focuses first p at 0x482)", [][]byte{[]byte("/p\r")}, func(out []byte, st int) {
+		r, found := rowBytes(lastFrame(out), "00000480")
+		// next 'p' match (0x32c0) is below the window, so only the white focus shows
 		ok(t, "focus: /p focuses first p", st == 0 && errorText(out) == "" && found && bytes.Contains(r, []byte("\x1b[47m70\x1b[49m")))
 	})
 }
