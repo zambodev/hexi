@@ -219,6 +219,19 @@ func (s *ptySession) drainIn(maxwait, quiet time.Duration) {
 
 func (s *ptySession) drain(maxwait time.Duration) { s.drainIn(maxwait, defaultQuietGap) }
 
+// resizePty changes the pty's winsize and signals the child directly: without a
+// controlling tty the kernel drops TIOCSWINSZ's SIGWINCH, so kill makes delivery deterministic.
+func resizePty(t *testing.T, s *ptySession, cols, rows int) {
+	t.Helper()
+	ws := unix.Winsize{Row: uint16(rows), Col: uint16(cols)}
+	if err := unix.IoctlSetWinsize(int(s.master.Fd()), unix.TIOCSWINSZ, &ws); err != nil {
+		t.Fatalf("TIOCSWINSZ: %v", err)
+	}
+	if err := s.cmd.Process.Signal(unix.SIGWINCH); err != nil {
+		t.Fatalf("SIGWINCH: %v", err)
+	}
+}
+
 func (s *ptySession) snapshot() []byte {
 	b := make([]byte, s.buf.Len())
 	copy(b, s.buf.Bytes())

@@ -623,10 +623,13 @@ func main() {
 	}
 	defer term.Restore(fd, oldState)
 
-	// Hide cursor
-	fmt.Print("\x1b[?25l")
-	// Always show cursor again before exiting
-	defer fmt.Print("\x1b[?25h")
+	// Alternate screen buffer on startup: it has no scrollback, so wheeling up
+	// during a session shows nothing but hexi's page — on every terminal.
+	fmt.Print("\x1b[?25l\x1b[?1049h")
+	// On exit: show the cursor, return to the main buffer, clear it + its
+	// scrollback, then home — PS1 must start at the top-left, not wherever the
+	// saved main-buffer cursor sits.
+	defer fmt.Print("\x1b[?25h\x1b[?1049l\x1b[2J\x1b[3J\x1b[H")
 
 	e := newEditor(path, data)
 	if !writable {
@@ -660,11 +663,19 @@ func main() {
 
 	// Termination signals (kill, session end): leave via the normal quit path so
 	// the defers restore the terminal and show the cursor again instead of dying
-	// in raw mode. Ctrl-C itself arrives as a 0x03 byte in raw mode and is an
-	// ordinary quit key handled by the editor, never lands here.
+	// in raw mode. Every catchable fatal signal belongs here — SIGKILL/SIGSTOP
+	// are uncatchable by definition, no program can clean up for those. Ctrl-C
+	// itself arrives as a 0x03 byte in raw mode and is an ordinary quit key
+	// handled by the editor, never lands here.
 	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, unix.SIGINT, unix.SIGTERM, unix.SIGHUP)
+	signal.Notify(sigs, unix.SIGINT, unix.SIGTERM, unix.SIGHUP, unix.SIGQUIT, unix.SIGABRT)
 	defer signal.Stop(sigs)
+
+	// Terminal resizes arrive as SIGWINCH: no state to update — PrintChunk at
+	// the loop top re-reads the window size and repaints.
+	winch := make(chan os.Signal, 1)
+	signal.Notify(winch, unix.SIGWINCH)
+	defer signal.Stop(winch)
 
 	for !e.quitting {
 		if err := PrintChunk(e); err != nil {
@@ -685,6 +696,8 @@ func main() {
 			e.session.syncChanged(e.data)
 		case <-sigs:
 			e.quitting = true // defers restore the terminal before exit
+		case <-winch:
+			// resized — fall through to loop top, PrintChunk picks up new dims
 		}
 	}
 }

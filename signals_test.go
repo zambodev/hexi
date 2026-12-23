@@ -34,6 +34,8 @@ func TestSignals(t *testing.T) {
 	testSignal(syscall.SIGINT, "SIGINT")
 	testSignal(syscall.SIGTERM, "SIGTERM")
 	testSignal(syscall.SIGHUP, "SIGHUP")
+	testSignal(syscall.SIGQUIT, "SIGQUIT") // kill -3 / Ctrl-\: same clean quit path
+	testSignal(syscall.SIGABRT, "SIGABRT") // panic-style kill from outside
 
 	t.Run("signals: stdin EOF", func(t *testing.T) {
 		// Closing the pty master makes hexi's stdin read fail (and the kernel
