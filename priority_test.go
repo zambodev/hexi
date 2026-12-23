@@ -6,10 +6,10 @@ func TestPriority(t *testing.T) {
 	setupFixtures(t)
 
 	// fill-priority: focusing a match near EOF scrolls just enough to fill
-	// the screen instead of top-aligning (616 = 1000 - 24*16... hex 0x268)
-	t.Run("fill: near-EOF focus fills screen (top 00000268, match visible)", func(t *testing.T) {
+	// the screen instead of top-aligning (632 = 1000 - 23*16... hex 0x278)
+	t.Run("fill: near-EOF focus fills screen (top 00000278, match visible)", func(t *testing.T) {
 		out, st := hexiRunOn(t, fixEOF, [][]byte{[]byte("/ZZEOFMARK\r")})
-		ok(t, "fill: near-EOF focus fills screen", st == 0 && topAddr(out) == "00000268" && hasWhite(out) && !errorInLastFrame(out))
+		ok(t, "fill: near-EOF focus fills screen", st == 0 && topAddr(out) == "00000278" && hasWhite(out) && !errorInLastFrame(out))
 	})
 
 	// error state: ':' switches straight into Command mode

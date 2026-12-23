@@ -120,7 +120,7 @@ func (e *Editor) quit() {
 
 func (e *Editor) scrollDown() {
 	_, height, _ := GetTermSize()
-	full := max(0, len(e.data)-16*height) // smallest offset that still fills the screen
+	full := max(0, len(e.data)-16*dataRows(height)) // smallest offset that still fills the screen
 	if e.offset < full {
 		e.offset = min(e.offset+16, full) // land exactly on full, never past it
 	}
@@ -138,8 +138,8 @@ func (e *Editor) scrollUp() {
 // like the :0x goto command.
 func (e *Editor) focusOn(addr int) {
 	e.session.focus = addr
-	_, height, _ := GetTermSize() // NormalState shows data on every row
-	if addr >= e.offset && addr < e.offset+16*height {
+	_, height, _ := GetTermSize() // data capacity is every row except the header
+	if addr >= e.offset && addr < e.offset+16*dataRows(height) {
 		return // already visible: don't scroll
 	}
 	aligned := addr - addr%16 // start of the containing 16-byte row
@@ -148,7 +148,7 @@ func (e *Editor) focusOn(addr int) {
 	}
 	// fill priority: top-aligning near EOF would leave the screen partly
 	// blank, so scroll just enough to fill it instead (match stays visible)
-	if full := len(e.data) - 16*height; aligned > full {
+	if full := len(e.data) - 16*dataRows(height); aligned > full {
 		aligned = max(full, 0)
 	}
 	e.offset = aligned

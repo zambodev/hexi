@@ -115,6 +115,23 @@ func GetTermSize() (int, int, error) {
 	return width, height, nil
 }
 
+// dataRows is the number of hex lines a page shows below the header row:
+// the fixed label line consumes one terminal row in every non-popup state.
+func dataRows(height int) int { return max(0, height-1) }
+
+const headerLabel = "ADDRESS" // first-column text of the fixed header row
+
+// endianLabel names the byte order of the right-margin readout — always the
+// opposite of the running CPU's native order (probe: LSB of 1 lands at [0]).
+var endianLabel = func() string {
+	var b [2]byte
+	binary.NativeEndian.PutUint16(b[:], 1)
+	if b[0] == 1 { // little-endian host -> show the big-endian rendering
+		return "BIG ENDIAN"
+	}
+	return "LITTLE ENDIAN"
+}()
+
 // SGR sequences used by dumpPage — preallocated so per-byte highlight state
 // transitions are plain slice appends, not format calls.
 var (
@@ -154,7 +171,7 @@ func appendAddr(dst []byte, v uint64) []byte {
 var renderBuf []byte
 
 func PrintChunk(e *Editor) error {
-	_, height, err := GetTermSize()
+	width, height, err := GetTermSize()
 	if err != nil {
 		return err
 	}
@@ -163,7 +180,7 @@ func PrintChunk(e *Editor) error {
 		return DrawPopup(e.popup) // clears and homes the screen itself
 	}
 
-	renderBuf = dumpPage(renderBuf[:0], e, height)
+	renderBuf = dumpPage(renderBuf[:0], e, height, width)
 	// ONE write per frame — thousands of small writes after the clear-screen sequence trickle out visibly and flicker.
 	_, _ = os.Stdout.Write(renderBuf)
 	return nil
@@ -171,12 +188,15 @@ func PrintChunk(e *Editor) error {
 
 // dumpPage renders one full hex-dump page of e into dst and returns the
 // extended slice — it reuses dst's capacity, so the result aliases dst and is
-// valid only until the next call. height is the terminal row count; non-Normal
-// states reserve the last row for the command/error line. Golden tests in
-// render_bench_test.go pin the exact output bytes.
-func dumpPage(dst []byte, e *Editor, height int) []byte {
+// valid only until the next call. height is the terminal row count; the first
+// row is a fixed pane-label header, non-Normal states additionally reserve the
+// last row for the command/error line. width gates the endianness readout: every
+// rendered data row repeats its bytes in host-opposite order on the right, but
+// only when the full line fits. Golden tests in render_bench_test.go pin the
+// exact output bytes.
+func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 	termHeight := height
-	lines := height
+	lines := dataRows(height)
 	if e.state != NormalState {
 		lines--
 	}
@@ -186,6 +206,32 @@ func dumpPage(dst []byte, e *Editor, height int) []byte {
 	colorOffset := e.offset
 	addr := e.offset
 	phys := uint64(int64(e.offset) + e.base) // address column: physical in memory mode
+
+	// header row: label every pane; the readout gets a fourth label only when
+	// its widest line (gap + 4 groups of 8 hex digits, mirroring the hex pane) fits.
+	addrW := max(8, (bits.Len64(phys)+3)/4)
+	showReadout := addrW+4+35+4+16+2+35 <= width
+
+	dst = append(dst, headerLabel...)
+	for i := len(headerLabel); i < addrW; i++ {
+		dst = append(dst, ' ')
+	}
+	dst = append(dst, "    HEX"...)
+	for i := 3; i < 35; i++ { // pad the hex pane so ASCII starts at its data column
+		dst = append(dst, ' ')
+	}
+	dst = append(dst, "    ASCII"...)
+	for i := 5; i < 16; i++ {
+		dst = append(dst, ' ')
+	}
+	if showReadout {
+		dst = append(dst, "  "...)
+		dst = append(dst, endianLabel...)
+	}
+	dst = append(dst, '\r')
+	if lines > 0 {
+		dst = append(dst, '\n')
+	}
 
 	for chunk := range slices.Chunk(e.data[e.offset:], 16) {
 		if lines <= 0 {
@@ -277,7 +323,7 @@ func dumpPage(dst []byte, e *Editor, height int) []byte {
 				ayellowFg = false
 			}
 
-			if sub >= 32 && sub <= 127 {
+			if sub >= 32 && sub < 127 { // DEL renders as nothing on terminals -> treat as '.'
 				dst = append(dst, sub)
 			} else {
 				dst = append(dst, '.')
@@ -289,6 +335,22 @@ func dumpPage(dst []byte, e *Editor, height int) []byte {
 		if ayellowFg {
 			dst = append(dst, sgrFgOff...)
 		}
+
+		if showReadout {
+			n := min(16, len(chunk)) // clamp the word near end of mapping
+			var rev [16]byte
+			for i, b := range chunk[:n] {
+				rev[n-1-i] = b
+			}
+			dst = append(dst, "  "...)
+			for i := range n {
+				if i > 0 && i%4 == 0 {
+					dst = append(dst, ' ') // same group style as the hex pane
+				}
+				dst = appendHexByte(dst, rev[i])
+			}
+		}
+
 		dst = append(dst, '\r')
 
 		if lines > 1 {
@@ -372,7 +434,7 @@ func Execute(cmdBuff []byte, e *Editor) error {
 	case "e":
 		// same fill bound scrolling clamps to: the last screen is always full
 		_, height, _ := GetTermSize()
-		e.offset = max(0, len(e.data)-16*height)
+		e.offset = max(0, len(e.data)-16*dataRows(height))
 	case "h":
 		e.openPopup(HelpLines())
 	case "w":

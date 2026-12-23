@@ -56,14 +56,14 @@ func TestFeatures(t *testing.T) {
 		ok(t, "scroll: small file down then up", st == 0 && topAddr(out) == "00000000")
 	})
 
-	// fill clamp at the bottom: 1000-byte file, 24-row window -> full = 616 (0x268)
-	t.Run("scroll: j clamps to fill bound (top 00000268, full screen)", func(t *testing.T) {
+	// fill clamp at the bottom: 1000-byte file, 24-row window -> header + 23 data rows, full = 632 (0x278)
+	t.Run("scroll: j clamps to fill bound (top 00000278, full screen)", func(t *testing.T) {
 		keys := make([][]byte, 50)
 		for i := range keys {
 			keys[i] = []byte("j")
 		}
 		out, st := hexiRunOn(t, fixEOF, keys)
-		ok(t, "scroll: j clamps to fill bound", st == 0 && topAddr(out) == "00000268")
+		ok(t, "scroll: j clamps to fill bound", st == 0 && topAddr(out) == "00000278")
 	})
 	t.Run("scroll: further j stays clamped", func(t *testing.T) {
 		keys := make([][]byte, 60)
@@ -71,7 +71,7 @@ func TestFeatures(t *testing.T) {
 			keys[i] = []byte("j")
 		}
 		out, st := hexiRunOn(t, fixEOF, keys)
-		ok(t, "scroll: further j stays clamped", st == 0 && topAddr(out) == "00000268")
+		ok(t, "scroll: further j stays clamped", st == 0 && topAddr(out) == "00000278")
 	})
 	t.Run("scroll: Down arrow clamps to fill bound too", func(t *testing.T) {
 		keys := make([][]byte, 50)
@@ -79,7 +79,7 @@ func TestFeatures(t *testing.T) {
 			keys[i] = []byte("\x1b[B")
 		}
 		out, st := hexiRunOn(t, fixEOF, keys)
-		ok(t, "scroll: Down arrow clamps too", st == 0 && topAddr(out) == "00000268")
+		ok(t, "scroll: Down arrow clamps too", st == 0 && topAddr(out) == "00000278")
 	})
 
 	// ---- goto ----
@@ -105,13 +105,13 @@ func TestFeatures(t *testing.T) {
 	})
 
 	// ---- :e / :b (jump to end/beginning) ----
-	t.Run("b/e: :e clamps to fill bound (top 00000268)", func(t *testing.T) {
+	t.Run("b/e: :e clamps to fill bound (top 00000278)", func(t *testing.T) {
 		out, st := hexiRunOn(t, fixEOF, [][]byte{[]byte(":e\r")})
-		ok(t, "b/e: :e clamps", st == 0 && topAddr(out) == "00000268" && errorText(out) == "")
+		ok(t, "b/e: :e clamps", st == 0 && topAddr(out) == "00000278" && errorText(out) == "")
 	})
-	t.Run("b/e: k after :e steps back one row (top 00000258)", func(t *testing.T) {
+	t.Run("b/e: k after :e steps back one row (top 00000268)", func(t *testing.T) {
 		out, st := hexiRunOn(t, fixEOF, [][]byte{[]byte(":e\r"), []byte("k")})
-		ok(t, "b/e: k after :e", st == 0 && topAddr(out) == "00000258")
+		ok(t, "b/e: k after :e", st == 0 && topAddr(out) == "00000268")
 	})
 	t.Run("b/e: :b returns to top after scrolling away", func(t *testing.T) {
 		out, st := hexiRunOn(t, fixEOF, [][]byte{[]byte(":e\r"), []byte("k"), []byte(":b\r")})

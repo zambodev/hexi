@@ -16,9 +16,9 @@ import (
 )
 
 // referenceDump renders one page via individual Fprintf calls — one Write per call.
-func referenceDump(w io.Writer, e *Editor, height int) {
+func referenceDump(w io.Writer, e *Editor, height, width int) {
 	termHeight := height
-	maxLines := height
+	maxLines := dataRows(height)
 	if e.state != NormalState {
 		maxLines--
 	}
@@ -28,6 +28,20 @@ func referenceDump(w io.Writer, e *Editor, height int) {
 	colorOffset := e.offset
 	addr := e.offset
 	phys := int64(e.offset) + e.base // address column: physical in memory mode
+
+	addrW := max(8, len(fmt.Sprintf("%08x", phys)))
+	showReadout := addrW+4+35+4+16+2+35 <= width
+
+	fmt.Fprintf(w, "%-*s", addrW, headerLabel)
+	fmt.Fprint(w, "    HEX"+strings.Repeat(" ", 32))
+	fmt.Fprint(w, "    ASCII"+strings.Repeat(" ", 11))
+	if showReadout {
+		fmt.Fprint(w, "  "+endianLabel)
+	}
+	fmt.Fprint(w, "\r")
+	if maxLines > 0 {
+		fmt.Fprint(w, "\n")
+	}
 
 	for chunk := range slices.Chunk(e.data[e.offset:], 16) {
 		if maxLines <= 0 {
@@ -117,7 +131,7 @@ func referenceDump(w io.Writer, e *Editor, height int) {
 				ayellowFg = false
 			}
 
-			if sub >= 32 && sub <= 127 {
+			if sub >= 32 && sub < 127 {
 				fmt.Fprintf(w, "%c", sub)
 			} else {
 				fmt.Fprint(w, ".")
@@ -129,6 +143,22 @@ func referenceDump(w io.Writer, e *Editor, height int) {
 		if ayellowFg {
 			fmt.Fprint(w, "\x1b[39m")
 		}
+
+		if showReadout {
+			n := min(16, len(chunk)) // clamp the word near end of mapping
+			var rev [16]byte
+			for i, b := range chunk[:n] {
+				rev[n-1-i] = b
+			}
+			fmt.Fprint(w, "  ")
+			for i := range n {
+				if i > 0 && i%4 == 0 {
+					fmt.Fprint(w, " ") // same group style as the hex pane
+				}
+				fmt.Fprintf(w, "%02x", rev[i])
+			}
+		}
+
 		fmt.Fprint(w, "\r")
 
 		if maxLines > 1 {
@@ -178,6 +208,7 @@ func benchData(size int) []byte {
 var sharedData = benchData(1 << 16) // bigger than any rendered page
 
 const benchOffset = 0x1A40 // mid-file, so the address column shows real values
+const benchWidth = 80      // no TTY here: a plain narrow width keeps frames steady-state
 
 // applyHitRuns marks runLen-byte search hits every `period` bytes over [from,to),
 // plus a white focus span on the first run — worst-case SGR toggle pattern for
@@ -244,7 +275,7 @@ func BenchmarkDumpPage(b *testing.B) {
 			total := 0
 			b.ReportAllocs()
 			for range b.N {
-				buf = dumpPage(buf[:0], e, tc.height)
+				buf = dumpPage(buf[:0], e, tc.height, benchWidth)
 				total += len(buf)
 			}
 			b.ReportMetric(float64(total)/float64(b.N), "B/frame")
@@ -271,7 +302,7 @@ func BenchmarkReference(b *testing.B) {
 			b.ReportAllocs()
 			for range b.N {
 				cw = countingWriter{}
-				referenceDump(&cw, e, tc.height)
+				referenceDump(&cw, e, tc.height, benchWidth)
 				totalWrites += cw.writes
 				totalBytes += cw.bytes
 			}
@@ -290,30 +321,34 @@ func TestDumpPageMatchesReference(t *testing.T) {
 		name   string
 		data   []byte // nil = golden fixture
 		height int
+		width  int
 		setup  func(e *Editor)
 	}{
-		{"plain", nil, 6, nil},
-		{"page_taller_than_data", nil, 200, nil}, // chunks run out before `lines` does
-		{"mixed_highlight", nil, 5, func(e *Editor) {
+		{"plain", nil, 6, 80, nil},
+		{"page_taller_than_data", nil, 200, 80, nil}, // chunks run out before `lines` does
+		{"wide_readout", nil, 6, 200, func(e *Editor) {
+			applyChanged(e, golden, e.offset, e.offset+16, 3) // yellow on the readout row's bytes
+		}},
+		{"mixed_highlight", nil, 5, 80, func(e *Editor) {
 			applyHitRuns(e, e.offset+32, e.offset+5*16, 4, 8)
 			applyChanged(e, golden, e.offset, e.offset+5*16, 2)
 		}},
-		{"error_line_cursor_back", nil, 4, func(e *Editor) {
+		{"error_line_cursor_back", nil, 4, 80, func(e *Editor) {
 			e.state = ErrorState
 			e.cmdBuff = append(e.cmdBuff, "! write out of bounds"...)
 			e.cursor = 0 // submitCommand leaves the cursor at 0 → exercises the D-back branch
 		}},
-		{"command_mid_buffer", nil, 4, func(e *Editor) {
+		{"command_mid_buffer", nil, 4, 80, func(e *Editor) {
 			e.state = CommandState
 			e.cmdBuff = append(e.cmdBuff, ":w 0x100"...)
 			e.cursor = 5 // mid-buffer → cursor-back sequence emitted
 		}},
-		{"command_cursor_end", nil, 4, func(e *Editor) {
+		{"command_cursor_end", nil, 4, 80, func(e *Editor) {
 			e.state = SearchState
 			e.cmdBuff = append(e.cmdBuff, "/abc"...)
 			e.cursor = len(e.cmdBuff) // at end → no D sequence
 		}},
-		{"empty_data", []byte{}, 3, nil},
+		{"empty_data", []byte{}, 3, 80, nil},
 	}
 
 	for _, tc := range cases {
@@ -328,10 +363,10 @@ func TestDumpPageMatchesReference(t *testing.T) {
 				tc.setup(e)
 			}
 
-			buf := dumpPage(make([]byte, 0, 1<<12), e, tc.height)
+			buf := dumpPage(make([]byte, 0, 1<<12), e, tc.height, tc.width)
 
 			var sb strings.Builder
-			referenceDump(&sb, e, tc.height)
+			referenceDump(&sb, e, tc.height, tc.width)
 
 			if string(buf) != sb.String() {
 				got, want := string(buf), sb.String()

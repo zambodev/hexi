@@ -36,8 +36,10 @@ const (
 	waitWatchdog      = 15 * time.Second // safety net: a hung child can't wedge the suite forever
 	pollSlice         = 2 * time.Millisecond
 	startupQuietGrace = 200 * time.Millisecond // grace before declaring silence final with nothing read yet
+)
 
-	windowRows, windowCols = 24, 80
+var (
+	windowRows, windowCols = 24, 80 // default pty winsize; runConfig.cols may override per run
 )
 
 var (
@@ -142,7 +144,7 @@ func spawnPty(t *testing.T, args []string, setWinsize bool) *ptySession {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if setWinsize {
-		ws := unix.Winsize{Row: windowRows, Col: windowCols}
+		ws := unix.Winsize{Row: uint16(windowRows), Col: uint16(windowCols)}
 		if err := unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &ws); err != nil {
 			master.Close()
 			slave.Close()
@@ -292,6 +294,7 @@ func exitCodeOf(waitErr error) int {
 type runConfig struct {
 	path  string        // fixture path; "" means fixBase
 	quiet time.Duration // idle gap ending a drain; 0 means defaultQuietGap (fuzz lowers it)
+	cols  int           // terminal width override for this run; 0 keeps the windowCols default
 }
 
 func (c runConfig) withDefaults() runConfig {
@@ -308,6 +311,11 @@ func (c runConfig) withDefaults() runConfig {
 func hexiRunCfg(t *testing.T, cfg runConfig, keys [][]byte) (out []byte, st int) {
 	t.Helper()
 	cfg = cfg.withDefaults()
+	if cfg.cols > 0 { // winsize is read synchronously inside spawnPty; restore right after
+		savedCols := windowCols
+		windowCols = cfg.cols
+		defer func() { windowCols = savedCols }()
+	}
 	s := spawnPty(t, []string{cfg.path}, true)
 
 	s.drainIn(initialRenderWait, cfg.quiet) // initial render
@@ -425,7 +433,8 @@ func expectError(t *testing.T, name string, cfg runConfig, keys [][]byte, want s
 // --------------------------------------------------------- frame assertions
 
 var (
-	reTopAddr   = regexp.MustCompile(`^([0-9a-f]{8})    `)
+	// (?m): frames now open with the header row, so an address matches at any line start — first hit is still the topmost data row.
+	reTopAddr   = regexp.MustCompile(`(?m)^([0-9a-f]{8})    `)
 	reFindError = regexp.MustCompile("\x1b\\[31m! (.*?)\x1b\\[39m")
 )
 
@@ -440,7 +449,7 @@ func lastFrame(out []byte) []byte {
 
 func frameCount(out []byte) int { return bytes.Count(out, []byte(frameSep)) }
 
-// topAddr returns the address rendered on the first row of the last frame, or "".
+// topAddr returns the address rendered on the first data row (below the header) of the last frame, or "".
 func topAddr(out []byte) string {
 	m := reTopAddr.FindSubmatch(lastFrame(out))
 	if m == nil {
