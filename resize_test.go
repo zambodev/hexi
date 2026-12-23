@@ -14,7 +14,7 @@ func TestResize(t *testing.T) {
 		saved := windowCols
 		windowCols = 80 // spawn narrow, below the addrW+96 gate
 		defer func() { windowCols = saved }()
-		s := spawnPty(t, []string{fixBase}, true)
+		s := spawnPty(t, []string{"-r", fixBase}, true) // flag on: only width gates repaints here
 		s.drainIn(initialRenderWait, defaultQuietGap)
 
 		ok(t, "resize: 80-col startup shows no readout",

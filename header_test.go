@@ -8,8 +8,9 @@ import (
 	"testing"
 )
 
-// The fixed header row labels every pane; the endianness readout sits on the
-// first data row under its own label when the full line fits the width.
+// The fixed header row labels every pane; the -r endianness readout carries
+// each row's reversed bytes (with both panes' highlights) under its own label,
+// only with the flag on and the full line fitting the width.
 func TestHeader(t *testing.T) {
 	setupFixtures(t)
 
@@ -27,35 +28,57 @@ func TestHeader(t *testing.T) {
 				bytes.Contains(frame, []byte("ASCII")) && topAddr(out) == "00000000")
 	})
 
-	t.Run("header: narrow terminal hides the readout column", func(t *testing.T) {
-		out, st := hexiRunCfg(t, runConfig{cols: 85}, nil) // well short of the gate
+	t.Run("header: -r gates the readout column", func(t *testing.T) {
+		out, st := hexiRunCfg(t, runConfig{cols: 120}, nil) // wide, but no flag
 		frame := lastFrame(out)
-		ok(t, "header: cols=85 shows no endian label or readout",
+		ok(t, "header: without -r width alone never shows the readout",
 			st == 0 && bytes.HasPrefix(frame, headerPrefix) &&
 				!bytes.Contains(frame, []byte("  "+endianLabel)) &&
 				!bytes.Contains(frame, []byte("464c457f")))
 
-		out, st = hexiRunCfg(t, runConfig{cols: 103}, nil) // one col short of the gate (addrW+96)
+		out, st = hexiRunCfg(t, runConfig{cols: 103, reverse: true}, nil) // one col short of the gate (addrW+96)
 		frame = lastFrame(out)
-		ok(t, "header: cols=103 still hides the readout",
+		ok(t, "header: -r at cols=103 still hides the readout",
 			st == 0 && !bytes.Contains(frame, []byte("  "+endianLabel)))
 
-		out, st = hexiRunCfg(t, runConfig{cols: 104}, nil) // exactly the full line width
+		out, st = hexiRunCfg(t, runConfig{cols: 104, reverse: true}, nil) // exactly the full line width
 		frame = lastFrame(out)
-		ok(t, "header: cols=104 shows endian label + readout",
+		ok(t, "header: -r at cols=104 shows endian label + readout",
 			st == 0 && bytes.Contains(frame, []byte("  "+endianLabel)) &&
 				bytes.Contains(frame, []byte("00010102 464c457f")))
 	})
 
+	t.Run("readout: highlights mirror both panes in the column", func(t *testing.T) {
+		// search hit on the ELF magic (offsets 0-3, focused span covers all four):
+		// the readout shows them reversed as its LAST group, so a white-bg SGR
+		// directly before that text can only come from the readout's own state machine.
+		out, st := hexiRunCfg(t, runConfig{cols: 120, reverse: true}, [][]byte{[]byte("/0x7f454c46\r")})
+		frame := lastFrame(out)
+		ok(t, "readout: focused match paints white bg on the column's word",
+			st == 0 && topAddr(out) == "00000000" && errorText(out) == "" &&
+				bytes.Contains(frame, []byte("\x1b[47m464c457f")))
+
+		// :w over offsets 12-15 (value 0x2a2a2a2a): the readout's FIRST group is
+		// those bytes reversed — yellow fg opens exactly there and, like the hex
+		// pane, carries across the separator to close at the next changed-free byte.
+		out, st = hexiRunCfg(t, runConfig{path: fixSaved, cols: 120, reverse: true},
+			[][]byte{[]byte(":w 0xc 0x2a2a2a2a 0x4\r")})
+		frame = lastFrame(out)
+		pane, found := rowBytes(frame, "00000000")
+		ok(t, "readout: changed bytes paint yellow fg on the column's word",
+			st == 0 && found && errorText(out) == "" &&
+				strings.HasSuffix(string(pane), "\x1b[33m2a2a2a2a \x1b[39m00000000 00010102 464c457f"))
+	})
+
 	t.Run("readout: every visible row carries its reversed line", func(t *testing.T) {
-		out, st := hexiRunCfg(t, runConfig{cols: 120}, nil)
+		out, st := hexiRunCfg(t, runConfig{cols: 120, reverse: true}, nil)
 		frame := lastFrame(out)
 		pane, found := rowBytes(frame, "00000000")
 		ok(t, "readout: top row shows its full reversed line",
 			st == 0 && found && strings.Contains(string(pane), ".ELF") &&
 				strings.HasSuffix(string(pane), "  00000000 00000000 00010102 464c457f"))
 
-		out, st = hexiRunCfg(t, runConfig{cols: 120}, [][]byte{[]byte("j")})
+		out, st = hexiRunCfg(t, runConfig{cols: 120, reverse: true}, [][]byte{[]byte("j")})
 		frame = lastFrame(out)
 		pane, found = rowBytes(frame, "00000010") // next screenful's top row has its own word
 		ok(t, "readout: follows the scroll to every row", st == 0 && topAddr(out) == "00000010" &&
@@ -67,7 +90,7 @@ func TestHeader(t *testing.T) {
 		if err := os.WriteFile(short, rangeBytes(19), 0o644); err != nil { // last row = 3 bytes
 			t.Fatal(err)
 		}
-		out, st := hexiRunCfg(t, runConfig{path: short, cols: 120}, [][]byte{[]byte(":0x17\r")})
+		out, st := hexiRunCfg(t, runConfig{path: short, cols: 120, reverse: true}, [][]byte{[]byte(":0x17\r")})
 		frame := lastFrame(out)
 		pane, found := rowBytes(frame, "00000010")
 		ok(t, "readout: partial word near EOF", st == 0 && topAddr(out) == "00000010" &&

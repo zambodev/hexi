@@ -28,11 +28,24 @@ func TestCLIFlags(t *testing.T) {
 	cliErr("cli: -s 0x0 -> size must be positive", []string{"-m", "0x1000", "-s", "0x0"}, []byte("size must be positive"))
 	cliErr("cli: -m 0x-1 -> non-negative", []string{"-m", "0x-1", "-s", "0x10"}, []byte("non-negative"))
 
-	// help page now documents the memory-mode flags
+	// help page documents the memory-mode flags and the readout toggle
 	t.Run("cli: --help lists -m/-s memory mode", func(t *testing.T) {
 		stdout, stderr, code := hexiCLI(t, "--help")
 		ok(t, "cli: --help lists -m/-s memory mode",
 			code == 0 && bytes.Contains(stdout, []byte("-m <0xaddr> -s <size>")) &&
 				bytes.Contains(stdout, []byte("/dev/mem")) && !bytes.Contains(stderr, []byte("panic")))
+	})
+	t.Run("cli: --help lists -r reverse-endian", func(t *testing.T) {
+		stdout, _, code := hexiCLI(t, "--help")
+		ok(t, "cli: --help lists -r reverse-endian",
+			code == 0 && bytes.Contains(stdout, []byte("-r, --reverse-endian")))
+	})
+
+	// -r is a boolean flag before the file arg: if it were parsed as the
+	// positional instead, the error would be "no such file", not the TTY check.
+	t.Run("cli: -r consumes no value and keeps the next arg as the file", func(t *testing.T) {
+		_, stderr, code := hexiCLI(t, "-r", fixSmall) // pipes: stops at the terminal check
+		ok(t, "cli: -r parses cleanly (fails later on missing TTY)",
+			code == 1 && bytes.Contains(stderr, []byte("stdin is not a terminal")) && !bytes.Contains(stderr, []byte("panic")))
 	})
 }

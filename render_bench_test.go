@@ -30,7 +30,7 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 	phys := int64(e.offset) + e.base // address column: physical in memory mode
 
 	addrW := max(8, len(fmt.Sprintf("%08x", phys)))
-	showReadout := addrW+4+35+4+16+2+35 <= width
+	showReadout := e.revEndian && addrW+4+35+4+16+2+35 <= width
 
 	fmt.Fprintf(w, "%-*s", addrW, headerLabel)
 	fmt.Fprint(w, "    HEX"+strings.Repeat(" ", 32))
@@ -151,11 +151,52 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 				rev[n-1-i] = b
 			}
 			fmt.Fprint(w, "  ")
+			rbg, ryellowFg := 0, false
 			for i := range n {
 				if i > 0 && i%4 == 0 {
-					fmt.Fprint(w, " ") // same group style as the hex pane
+					if rbg != 0 {
+						fmt.Fprint(w, "\x1b[49m")
+						rbg = 0
+					}
+					fmt.Fprint(w, " ") // separator: close open backgrounds first
 				}
+				off := addr + n - 1 - i
+				want := 0
+				if e.session.search[off] {
+					want = 41
+					if e.session.focused(off) {
+						want = 47
+					}
+				}
+				if want != rbg {
+					switch want {
+					case 47:
+						fmt.Fprint(w, "\x1b[47m")
+					case 41:
+						fmt.Fprint(w, "\x1b[41m")
+					default:
+						fmt.Fprint(w, "\x1b[49m")
+					}
+					rbg = want
+				}
+
+				if _, ok := e.session.changed[off]; ok {
+					if !ryellowFg {
+						fmt.Fprint(w, "\x1b[33m")
+						ryellowFg = true
+					}
+				} else if ryellowFg {
+					fmt.Fprint(w, "\x1b[39m")
+					ryellowFg = false
+				}
+
 				fmt.Fprintf(w, "%02x", rev[i])
+			}
+			if rbg != 0 {
+				fmt.Fprint(w, "\x1b[49m")
+			}
+			if ryellowFg {
+				fmt.Fprint(w, "\x1b[39m")
 			}
 		}
 
@@ -327,7 +368,19 @@ func TestDumpPageMatchesReference(t *testing.T) {
 		{"plain", nil, 6, 80, nil},
 		{"page_taller_than_data", nil, 200, 80, nil}, // chunks run out before `lines` does
 		{"wide_readout", nil, 6, 200, func(e *Editor) {
+			e.revEndian = true                                // -r enables the readout; width alone no longer does
 			applyChanged(e, golden, e.offset, e.offset+16, 3) // yellow on the readout row's bytes
+		}},
+		{"wide_readout_no_flag", nil, 5, 200, func(e *Editor) {
+			// revEndian stays false: highlights and all, width alone never draws it
+			applyHitRuns(e, e.offset, e.offset+5*16, 3, 8)
+			applyChanged(e, golden, e.offset, e.offset+5*16, 2)
+		}},
+		{"wide_readout_highlights", nil, 5, 200, func(e *Editor) {
+			e.revEndian = true
+			// runs crossing word and group boundaries: worst-case SGR toggling in the readout column
+			applyHitRuns(e, e.offset+8, e.offset+5*16, 3, 7)
+			applyChanged(e, golden, e.offset+4, e.offset+5*16, 5)
 		}},
 		{"mixed_highlight", nil, 5, 80, func(e *Editor) {
 			applyHitRuns(e, e.offset+32, e.offset+5*16, 4, 8)

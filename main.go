@@ -190,10 +190,10 @@ func PrintChunk(e *Editor) error {
 // extended slice — it reuses dst's capacity, so the result aliases dst and is
 // valid only until the next call. height is the terminal row count; the first
 // row is a fixed pane-label header, non-Normal states additionally reserve the
-// last row for the command/error line. width gates the endianness readout: every
-// rendered data row repeats its bytes in host-opposite order on the right, but
-// only when the full line fits. Golden tests in render_bench_test.go pin the
-// exact output bytes.
+// last row for the command/error line. The -r readout repeats each data row's
+// bytes in host-opposite order on the right (with both panes' highlights), but
+// only when that column fits the width. Golden tests in render_bench_test.go
+// pin the exact output bytes.
 func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 	termHeight := height
 	lines := dataRows(height)
@@ -210,7 +210,7 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 	// header row: label every pane; the readout gets a fourth label only when
 	// its widest line (gap + 4 groups of 8 hex digits, mirroring the hex pane) fits.
 	addrW := max(8, (bits.Len64(phys)+3)/4)
-	showReadout := addrW+4+35+4+16+2+35 <= width
+	showReadout := e.revEndian && addrW+4+35+4+16+2+35 <= width
 
 	dst = append(dst, headerLabel...)
 	for i := len(headerLabel); i < addrW; i++ {
@@ -343,11 +343,54 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 				rev[n-1-i] = b
 			}
 			dst = append(dst, "  "...)
+			// same highlight scheme as both panes: each readout byte takes its
+			// search/changed state from its source offset addr+(n-1-i)
+			rbg, ryellowFg := 0, false
 			for i := range n {
 				if i > 0 && i%4 == 0 {
-					dst = append(dst, ' ') // same group style as the hex pane
+					if rbg != 0 {
+						dst = append(dst, sgrBgOff...)
+						rbg = 0
+					}
+					dst = append(dst, ' ') // separator: close open backgrounds first
 				}
+				off := addr + n - 1 - i
+				want := 0
+				if e.session.search[off] {
+					want = 41
+					if e.session.focused(off) {
+						want = 47
+					}
+				}
+				if want != rbg {
+					switch want {
+					case 47:
+						dst = append(dst, sgrWhite...)
+					case 41:
+						dst = append(dst, sgrRed...)
+					default:
+						dst = append(dst, sgrBgOff...)
+					}
+					rbg = want
+				}
+
+				if _, ok := e.session.changed[off]; ok {
+					if !ryellowFg {
+						dst = append(dst, sgrYellow...)
+						ryellowFg = true
+					}
+				} else if ryellowFg {
+					dst = append(dst, sgrFgOff...)
+					ryellowFg = false
+				}
+
 				dst = appendHexByte(dst, rev[i])
+			}
+			if rbg != 0 {
+				dst = append(dst, sgrBgOff...)
+			}
+			if ryellowFg {
+				dst = append(dst, sgrFgOff...)
 			}
 		}
 
@@ -537,10 +580,13 @@ func main() {
 	// the first non-flag argument stays the file (extra args ignored, as before)
 	memArg, sizeArg := "", ""
 	memSet, sizeSet, hasFile := false, false, false
+	reverse := false // -r/--reverse-endian: right-margin byte-order readout
 	positional := ""
 	for i := 1; i < len(os.Args); i++ {
 		arg := os.Args[i]
 		switch {
+		case arg == "-r" || arg == "--reverse-endian":
+			reverse = true // boolean flag: never consumes the next argument
 		case arg == "-m" || arg == "--memory":
 			i++
 			if i >= len(os.Args) {
@@ -632,6 +678,9 @@ func main() {
 	defer fmt.Print("\x1b[?25h\x1b[?1049l\x1b[2J\x1b[3J\x1b[H")
 
 	e := newEditor(path, data)
+	if reverse {
+		e.revEndian = true
+	}
 	if !writable {
 		e.readOnly = true // :w reports "read only file"; browsing/searching work as usual
 	}

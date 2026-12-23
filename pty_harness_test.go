@@ -305,9 +305,10 @@ func exitCodeOf(waitErr error) int {
 // ------------------------------------------------------------- test runners
 
 type runConfig struct {
-	path  string        // fixture path; "" means fixBase
-	quiet time.Duration // idle gap ending a drain; 0 means defaultQuietGap (fuzz lowers it)
-	cols  int           // terminal width override for this run; 0 keeps the windowCols default
+	path    string        // fixture path; "" means fixBase
+	quiet   time.Duration // idle gap ending a drain; 0 means defaultQuietGap (fuzz lowers it)
+	cols    int           // terminal width override for this run; 0 keeps the windowCols default
+	reverse bool          // pass -r/--reverse-endian to the child
 }
 
 func (c runConfig) withDefaults() runConfig {
@@ -329,7 +330,11 @@ func hexiRunCfg(t *testing.T, cfg runConfig, keys [][]byte) (out []byte, st int)
 		windowCols = cfg.cols
 		defer func() { windowCols = savedCols }()
 	}
-	s := spawnPty(t, []string{cfg.path}, true)
+	args := []string{cfg.path}
+	if cfg.reverse {
+		args = append([]string{"-r"}, args...)
+	}
+	s := spawnPty(t, args, true)
 
 	s.drainIn(initialRenderWait, cfg.quiet) // initial render
 	for _, k := range keys {
