@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
@@ -140,7 +141,12 @@ var (
 	sgrBgOff  = []byte("\x1b[49m")
 	sgrYellow = []byte("\x1b[33m") // yellow fg: byte written by :w
 	sgrFgOff  = []byte("\x1b[39m")
+	sgrRev    = []byte("\x1b[7m") // reverse video: the one-second :0x flash row
+	sgrRevOff = []byte("\x1b[27m")
 )
+
+// flashDur is how long a :0x goto keeps its target row reversed.
+const flashDur = time.Second
 
 const hexDigits = "0123456789abcdef"
 
@@ -238,6 +244,13 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 			break
 		}
 
+		// the :0x flash row renders whole-reversed and plain: per-byte search/
+		// changed highlights are suppressed for its frames only
+		flash := e.flashRow == addr
+		if flash {
+			dst = append(dst, sgrRev...)
+		}
+
 		dst = appendAddr(dst, phys)
 		dst = append(dst, "    "...)
 
@@ -253,7 +266,7 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 				dst = append(dst, ' ') // group separator: close open highlights first so separators never get painted
 			}
 			want := 0
-			if e.session.search[colorOffset] {
+			if !flash && e.session.search[colorOffset] {
 				want = 41
 				if e.session.focused(colorOffset) {
 					want = 47
@@ -271,7 +284,7 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 				bg = want
 			}
 
-			if _, ok := e.session.changed[colorOffset]; ok {
+			if _, ok := e.session.changed[colorOffset]; ok && !flash {
 				if !yellowFg {
 					dst = append(dst, sgrYellow...)
 					yellowFg = true
@@ -295,7 +308,7 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 		abg, ayellowFg := 0, false
 		for idx, sub := range chunk {
 			want := 0
-			if e.session.search[addr+idx] {
+			if !flash && e.session.search[addr+idx] {
 				want = 41
 				if e.session.focused(addr + idx) {
 					want = 47
@@ -313,7 +326,7 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 				abg = want
 			}
 
-			if _, ok := e.session.changed[addr+idx]; ok {
+			if _, ok := e.session.changed[addr+idx]; ok && !flash {
 				if !ayellowFg {
 					dst = append(dst, sgrYellow...)
 					ayellowFg = true
@@ -356,7 +369,7 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 				}
 				off := addr + n - 1 - i
 				want := 0
-				if e.session.search[off] {
+				if !flash && e.session.search[off] {
 					want = 41
 					if e.session.focused(off) {
 						want = 47
@@ -374,7 +387,7 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 					rbg = want
 				}
 
-				if _, ok := e.session.changed[off]; ok {
+				if _, ok := e.session.changed[off]; ok && !flash {
 					if !ryellowFg {
 						dst = append(dst, sgrYellow...)
 						ryellowFg = true
@@ -394,6 +407,9 @@ func dumpPage(dst []byte, e *Editor, height, width int) []byte {
 			}
 		}
 
+		if flash {
+			dst = append(dst, sgrRevOff...)
+		}
 		dst = append(dst, '\r')
 
 		if lines > 1 {
@@ -452,7 +468,7 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		return fmt.Errorf("no command")
 	}
 
-	// vi-style goto: :0x<addr> scrolls to the row containing <addr>
+	// vi-style goto: :0x<addr> centers the row containing <addr> (like zz)
 	if strings.HasPrefix(cmd[0], "0x") {
 		address, err := parseHex(cmd[0], "address")
 		if err != nil {
@@ -467,7 +483,9 @@ func Execute(cmdBuff []byte, e *Editor) error {
 		if aligned > int64(e.maxOffset) {
 			return fmt.Errorf("address out of bounds: %s", cmd[0])
 		}
-		e.offset = int(aligned)
+		e.offset = e.alignScroll(int(aligned))
+		e.flashRow = int(aligned) // reverse-video flash marks the target for one second
+		e.flashGen++              // even a repeat goto re-arms the expiry
 		return nil
 	}
 
@@ -726,6 +744,13 @@ func main() {
 	signal.Notify(winch, unix.SIGWINCH)
 	defer signal.Stop(winch)
 
+	// the :0x goto flash expires on its own timer: a new goto re-arms it (the
+	// generation counter distinguishes fresh flashes from unrelated keypresses),
+	// firing clears flashRow so the loop-top repaint renders the row normally
+	flashT := time.NewTimer(flashDur)
+	flashT.Stop() // created stopped; armed on each goto only
+	var flashSeen int
+
 	for !e.quitting {
 		if err := PrintChunk(e); err != nil {
 			log.Fatal(err)
@@ -738,6 +763,15 @@ func main() {
 				continue
 			}
 			e.handleKeys(batch)
+			if e.flashRow >= 0 && e.flashGen != flashSeen {
+				flashSeen = e.flashGen
+				if !flashT.Reset(flashDur) {
+					select { // drop a fire already queued — the new arm owns C now
+					case <-flashT.C:
+					default:
+					}
+				}
+			}
 		case <-e.watch.Events():
 			// the mapping changed underneath (another process, DMA into /dev/mem):
 			// drop yellow for bytes whose value no longer matches — the mmap is
@@ -747,6 +781,8 @@ func main() {
 			e.quitting = true // defers restore the terminal before exit
 		case <-winch:
 			// resized — fall through to loop top, PrintChunk picks up new dims
+		case <-flashT.C:
+			e.flashRow = -1 // expiry — fall through to the repaint without flash
 		}
 	}
 }

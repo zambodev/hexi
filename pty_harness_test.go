@@ -452,7 +452,9 @@ func expectError(t *testing.T, name string, cfg runConfig, keys [][]byte, want s
 
 var (
 	// (?m): frames now open with the header row, so an address matches at any line start — first hit is still the topmost data row.
-	reTopAddr   = regexp.MustCompile(`(?m)^([0-9a-f]{8})    `)
+	// optional \x1b[7m prefix after the anchor: the :0x flash row opens reverse
+	// video at line start — still exactly one match per data row
+	reTopAddr   = regexp.MustCompile("(?m)^(?:\\x1b\\[7m)?([0-9a-f]{8})    ")
 	reFindError = regexp.MustCompile("\x1b\\[31m! (.*?)\x1b\\[39m")
 )
 

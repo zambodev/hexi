@@ -29,7 +29,7 @@ func HelpLines() []string {
 		"       refused on read-only files",
 		"  :b       jump to beginning of file",
 		"  :e       jump to end of file",
-		"  :0x<addr> go to address (snaps to its 16-byte row)",
+		"  :0x<addr> go to address (snaps to its row, centered)",
 		"",
 		"Search:",
 		"  /text    ASCII text, case-sensitive",

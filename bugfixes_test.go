@@ -46,13 +46,15 @@ func TestBugfixes(t *testing.T) {
 	})
 
 	// B5: goto reached the final row (maxOffset was len-17, one byte short of a
-	// full row): rows whose start is the last data-containing row must be accepted
+	// full row): rows whose start is the last data-containing row must be accepted.
+	// Files this small fit the screen, so centering clamps offset to 0 — acceptance
+	// (no out-of-bounds error) is what these checks pin.
 	t.Run("bugfix: goto accepts final partial row (:0x20 on 40B)", func(t *testing.T) {
 		out, st := hexiRunOn(t, fixSmall, [][]byte{[]byte(":0x20\r")}) // partial final row of a 40-byte file
-		ok(t, "bugfix: goto accepts final partial row (:0x20 on 40B)", st == 0 && topAddr(out) == "00000020" && errorText(out) == "")
+		ok(t, "bugfix: goto accepts final partial row (:0x20 on 40B)", st == 0 && topAddr(out) == "00000000" && errorText(out) == "")
 	})
 	t.Run("bugfix: goto accepts final full row (:0x10 on 32B)", func(t *testing.T) {
 		out, st := hexiRunOn(t, fixGT32, [][]byte{[]byte(":0x10\r")}) // last FULL row of a size%16==0 file
-		ok(t, "bugfix: goto accepts final full row (:0x10 on 32B)", st == 0 && topAddr(out) == "00000010" && errorText(out) == "")
+		ok(t, "bugfix: goto accepts final full row (:0x10 on 32B)", st == 0 && topAddr(out) == "00000000" && errorText(out) == "")
 	})
 }

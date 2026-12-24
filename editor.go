@@ -44,14 +44,19 @@ type Editor struct {
 	cmdBuff   []byte
 	cursor    int
 	quitting  bool
-	keys      map[State]map[Key]func()
+	// flashRow: data-relative row start the :0x goto marks with a one-second
+	// reverse-video flash as a glance target; -1 when no flash is active.
+	flashRow int
+	flashGen int // bumped per goto so the loop re-arms even for equal rows
+	keys     map[State]map[Key]func()
 }
 
 func newEditor(path string, data []byte) *Editor {
 	e := &Editor{
-		path:  path,
-		data:  data,
-		state: NormalState,
+		path:     path,
+		data:     data,
+		state:    NormalState,
+		flashRow: -1,
 		// start of the last 16-byte row that contains data (Go's integer division
 		// truncates toward zero, so an empty mapping yields 0) — every row below
 		// this renders at least one byte and is a valid scroll/goto destination
@@ -136,9 +141,22 @@ func (e *Editor) scrollUp() {
 	}
 }
 
-// focusOn highlights addr (white) and puts it on top: it scrolls only when
-// addr is outside the currently rendered window. The scroll is row-aligned,
-// like the :0x goto command.
+// alignScroll centers target's row in the page (vim zz): offset lands so the
+// row sits around dataRows/2 down. Clamped to [0, full] — near file start the
+// target stays nearer the top, and past `full` the screen never goes blank.
+func (e *Editor) alignScroll(target int) int {
+	_, height, _ := GetTermSize()
+	rows := dataRows(height)
+	offset := target - 16*(rows/2)
+	if full := max(0, len(e.data)-16*rows); offset > full {
+		offset = full // fill priority: never scroll past the last filling page
+	}
+	return max(offset, 0)
+}
+
+// focusOn highlights addr (white) and centers its row on screen: it scrolls
+// only when addr is outside the currently rendered window. The scroll is
+// row-aligned, like the :0x goto command.
 func (e *Editor) focusOn(addr int) {
 	e.session.focus = addr
 	_, height, _ := GetTermSize() // data capacity is every row except the header
@@ -149,12 +167,7 @@ func (e *Editor) focusOn(addr int) {
 	if aligned > e.maxOffset {
 		aligned = e.maxOffset
 	}
-	// fill priority: top-aligning near EOF would leave the screen partly
-	// blank, so scroll just enough to fill it instead (match stays visible)
-	if full := len(e.data) - 16*dataRows(height); aligned > full {
-		aligned = max(full, 0)
-	}
-	e.offset = aligned
+	e.offset = e.alignScroll(aligned)
 }
 
 // nextMatch ('n' in Normal state) jumps to the next search match after the
@@ -355,7 +368,7 @@ func (e *Editor) submitSearch() {
 		} else {
 			// white-highlight the whole first match at/after the current offset
 			// (span [focus, focus+focusLen)), wrapping to the first match when
-			// all are above the view, and auto-scroll it on top off-screen
+			// all are above the view, and centering it in the page off-screen
 			e.session.focusLen = len(keyword)
 			e.session.focus = e.session.matches[0]
 			for _, m := range e.session.matches {

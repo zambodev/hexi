@@ -12,10 +12,10 @@ func TestPriority(t *testing.T) {
 		ok(t, "fill: near-EOF focus fills screen", st == 0 && topAddr(out) == "00000278" && hasWhite(out) && !errorInLastFrame(out))
 	})
 
-	// error state: ':' switches straight into Command mode
-	t.Run("priority: ':' from error enters Command (goto 0x20 works)", func(t *testing.T) {
-		out, st := hexiRun(t, [][]byte{[]byte(":xyz\r"), []byte(":0x20\r")})
-		ok(t, "priority: ':' from error enters Command", st == 0 && topAddr(out) == "00000020" && !errorInLastFrame(out))
+	// error state: ':' switches straight into Command mode (goto centers :0x100 -> top 0x50)
+	t.Run("priority: ':' from error enters Command (goto 0x100 works)", func(t *testing.T) {
+		out, st := hexiRun(t, [][]byte{[]byte(":xyz\r"), []byte(":0x100\r")})
+		ok(t, "priority: ':' from error enters Command", st == 0 && topAddr(out) == "00000050" && !errorInLastFrame(out))
 	})
 
 	// error state: '/' switches straight into Search mode

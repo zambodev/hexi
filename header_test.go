@@ -92,8 +92,10 @@ func TestHeader(t *testing.T) {
 		}
 		out, st := hexiRunCfg(t, runConfig{path: short, cols: 120, reverse: true}, [][]byte{[]byte(":0x17\r")})
 		frame := lastFrame(out)
+		// whole file fits; centering clamps offset to 0. The row still carries its
+		// :0x flash close (\x1b[27m) — expiry itself is pinned by TestGotoFlash.
 		pane, found := rowBytes(frame, "00000010")
-		ok(t, "readout: partial word near EOF", st == 0 && topAddr(out) == "00000010" &&
-			found && strings.HasSuffix(string(pane), "  121110"))
+		ok(t, "readout: partial word near EOF", st == 0 && topAddr(out) == "00000000" &&
+			found && strings.HasSuffix(string(pane), "  121110\x1b[27m"))
 	})
 }

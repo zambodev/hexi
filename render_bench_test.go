@@ -48,6 +48,11 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 			break
 		}
 
+		flash := e.flashRow == addr
+		if flash {
+			fmt.Fprint(w, "\x1b[7m")
+		}
+
 		fmt.Fprintf(w, "%08x    ", phys)
 		// bg state machine: 0 = none, 41 = red (match), 47 = white (current
 		// match, overrides red; only while the address is still a match)
@@ -61,7 +66,7 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 				fmt.Fprint(w, " ")
 			}
 			want := 0
-			if e.session.search[colorOffset] {
+			if !flash && e.session.search[colorOffset] {
 				want = 41
 				if e.session.focused(colorOffset) {
 					want = 47
@@ -79,7 +84,7 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 				bg = want
 			}
 
-			if _, ok := e.session.changed[colorOffset]; ok {
+			if _, ok := e.session.changed[colorOffset]; ok && !flash {
 				if !yellowFg {
 					fmt.Fprint(w, "\x1b[33m")
 					yellowFg = true
@@ -103,7 +108,7 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 		abg, ayellowFg := 0, false
 		for idx, sub := range chunk {
 			want := 0
-			if e.session.search[addr+idx] {
+			if !flash && e.session.search[addr+idx] {
 				want = 41
 				if e.session.focused(addr + idx) {
 					want = 47
@@ -121,7 +126,7 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 				abg = want
 			}
 
-			if _, ok := e.session.changed[addr+idx]; ok {
+			if _, ok := e.session.changed[addr+idx]; ok && !flash {
 				if !ayellowFg {
 					fmt.Fprint(w, "\x1b[33m")
 					ayellowFg = true
@@ -162,7 +167,7 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 				}
 				off := addr + n - 1 - i
 				want := 0
-				if e.session.search[off] {
+				if !flash && e.session.search[off] {
 					want = 41
 					if e.session.focused(off) {
 						want = 47
@@ -180,7 +185,7 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 					rbg = want
 				}
 
-				if _, ok := e.session.changed[off]; ok {
+				if _, ok := e.session.changed[off]; ok && !flash {
 					if !ryellowFg {
 						fmt.Fprint(w, "\x1b[33m")
 						ryellowFg = true
@@ -200,6 +205,9 @@ func referenceDump(w io.Writer, e *Editor, height, width int) {
 			}
 		}
 
+		if flash {
+			fmt.Fprint(w, "\x1b[27m")
+		}
 		fmt.Fprint(w, "\r")
 
 		if maxLines > 1 {
@@ -384,6 +392,13 @@ func TestDumpPageMatchesReference(t *testing.T) {
 		}},
 		{"mixed_highlight", nil, 5, 80, func(e *Editor) {
 			applyHitRuns(e, e.offset+32, e.offset+5*16, 4, 8)
+			applyChanged(e, golden, e.offset, e.offset+5*16, 2)
+		}},
+		{"flash_row", nil, 5, 80, func(e *Editor) {
+			// search hits + :w changes overlap the flash row: while it flashes the
+			// whole row renders bare-reversed — every per-byte gate stays suppressed
+			e.flashRow = e.offset + 16
+			applyHitRuns(e, e.offset, e.offset+5*16, 3, 8)
 			applyChanged(e, golden, e.offset, e.offset+5*16, 2)
 		}},
 		{"error_line_cursor_back", nil, 4, 80, func(e *Editor) {

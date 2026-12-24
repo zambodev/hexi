@@ -82,26 +82,26 @@ func TestFeatures(t *testing.T) {
 		ok(t, "scroll: Down arrow clamps too", st == 0 && topAddr(out) == "00000278")
 	})
 
-	// ---- goto ----
-	t.Run("goto: :0x100 -> top 00000100", func(t *testing.T) {
+	// ---- goto (zz-style centering; target row lands ~rows/2 down, clamped at the ends) ----
+	t.Run("goto: :0x100 centers -> top 00000050", func(t *testing.T) {
 		out, st := hexiRun(t, [][]byte{[]byte(":0x100\r")})
-		ok(t, "goto: :0x100", st == 0 && topAddr(out) == "00000100")
+		ok(t, "goto: :0x100", st == 0 && topAddr(out) == "00000050" && errorText(out) == "")
 	})
-	t.Run("goto: :0x2 snaps to row 0", func(t *testing.T) {
+	t.Run("goto: :0x2 snaps to row 0 (centering can't scroll above the start)", func(t *testing.T) {
 		out, st := hexiRun(t, [][]byte{[]byte(":0x2\r")})
-		ok(t, "goto: :0x2 snaps to row 0", st == 0 && topAddr(out) == "00000000")
+		ok(t, "goto: :0x2 snaps to row 0", st == 0 && topAddr(out) == "00000000" && errorText(out) == "")
 	})
-	t.Run("goto: :0x105 snaps to 00000100", func(t *testing.T) {
+	t.Run("goto: :0x105 snaps then centers -> top 00000050", func(t *testing.T) {
 		out, st := hexiRun(t, [][]byte{[]byte(":0x105\r")})
-		ok(t, "goto: :0x105 snaps", st == 0 && topAddr(out) == "00000100")
+		ok(t, "goto: :0x105 snaps", st == 0 && topAddr(out) == "00000050" && errorText(out) == "")
 	})
-	t.Run("goto: small :0x17 -> 00000010", func(t *testing.T) {
+	t.Run("goto: small :0x17 stays at row 0 (whole file fits)", func(t *testing.T) {
 		out, st := hexiRunOn(t, fixSmall, [][]byte{[]byte(":0x17\r")})
-		ok(t, "goto: small :0x17", st == 0 && topAddr(out) == "00000010")
+		ok(t, "goto: small :0x17", st == 0 && topAddr(out) == "00000000" && errorText(out) == "")
 	})
-	t.Run("goto: then scroll -> 00000110", func(t *testing.T) {
+	t.Run("goto: then scroll -> 00000060", func(t *testing.T) {
 		out, st := hexiRun(t, [][]byte{[]byte(":0x100\r"), []byte("j")})
-		ok(t, "goto: then scroll", st == 0 && topAddr(out) == "00000110")
+		ok(t, "goto: then scroll", st == 0 && topAddr(out) == "00000060")
 	})
 
 	// ---- :e / :b (jump to end/beginning) ----
@@ -281,11 +281,12 @@ func TestFeatures(t *testing.T) {
 	expectError(t, ":s is removed (unknown command)", runConfig{}, [][]byte{[]byte(":s\r")}, "unknown command: s")
 
 	// writes land on disk immediately — no save step exists. Fresh copy of the pristine source into fixSaved.
+	// :0x2b0 centers to offset 0x200, keeping both checked rows (0x200/0x300) in one frame.
 	copyFile(sourceBinary, fixSaved)
 	var savedOut []byte
 	t.Run(":w disk-write battery", func(t *testing.T) {
 		out, st := hexiRunOn(t, fixSaved, [][]byte{
-			[]byte(":0x200\r"),
+			[]byte(":0x2b0\r"),
 			[]byte(":w 0x200 0x04030201 0x4\r"),
 			[]byte(":w 0x300 0x0807060504030201 0x8\r"),
 			[]byte(":w 0x400 0x00a0 0x2\r"),
