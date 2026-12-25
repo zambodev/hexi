@@ -143,6 +143,15 @@ func spawnPty(t *testing.T, args []string, setWinsize bool) *ptySession {
 	cmd := exec.Command(binPath, args...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// Kernel echo off for the whole session: hexi's MakeRaw captures this state
+	// and Restore puts it back on exit — with ECHO left on, key writes sent after
+	// the child died (the quit safety nets) would be echoed into buf behind the
+	// exit sequences and break trailing-bytes assertions. Termios ioctls on the
+	// master fd act on the shared line discipline.
+	if tios, err := unix.IoctlGetTermios(int(master.Fd()), unix.TCGETS); err == nil {
+		tios.Lflag &^= unix.ECHO
+		_ = unix.IoctlSetTermios(int(master.Fd()), unix.TCSETS, tios)
+	}
 	if setWinsize {
 		ws := unix.Winsize{Row: uint16(windowRows), Col: uint16(windowCols)}
 		if err := unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &ws); err != nil {
