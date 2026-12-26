@@ -1,20 +1,10 @@
 package main
 
-// Gated flicker-free rendering path, enabled by HEXI_DIFF_RENDER=1 (read once at
-// startup into diffRender). On slow output paths — serial consoles, low-bandwidth
-// links — PrintChunk's per-frame clear-screen flashes visibly whenever the buffer
-// changes. This layer sits between dumpPage and stdout and keeps a model of what
-// the terminal currently shows:
-//
-//   - a frame identical to the model is skipped entirely (no write at all);
-//   - a screen with few changed rows repaints only those rows via absolute cursor
-//     addressing, never clearing;
-//   - everything else — first frame, resize, state change, >=25% dirty rows, any
-//     parse doubt — falls back to the untouched full clear+redraw frame, so the
-//     worst case is exactly today's behavior.
-//
-// With the gate off PrintChunk keeps writing dumpPage output directly: byte-for-
-// byte identical to before this file existed.
+// Gated flicker-free renderer (HEXI_DIFF_RENDER, read once at startup): frames
+// matching the cached screen are skipped, few-dirty-row frames repaint only those
+// rows via absolute addressing, and "incremental" turns a pure vertical scroll into
+// a DECSTBM region scroll. Anything doubtful falls back to the untouched full
+// clear+redraw frame; gate off means legacy bytes verbatim.
 
 import (
 	"bytes"
@@ -24,21 +14,22 @@ import (
 
 const framePrefix = "\x1b[2J\x1b[H" // every full frame opens with clear+home (dumpPage emits it)
 
-var diffRender = os.Getenv("HEXI_DIFF_RENDER") == "1"
+var (
+	diffMode     = os.Getenv("HEXI_DIFF_RENDER")
+	diffRender   = diffMode == "1" || diffMode == "incremental" // row-diff layer on
+	scrollRender = diffMode == "incremental"                    // + DECSTBM incremental-scroll fast path
+)
 
-// screenRow is one logical terminal row of a rendered frame: its absolute 1-based
-// screen line and the exact bytes occupying it. Content aliases whichever buffer
-// produced the frame; anything stored beyond that call must be cloned.
+// screenRow is one logical terminal row: absolute 1-based screen line + its bytes.
+// Content aliases the frame's scratch buffer — clone before storing it.
 type screenRow struct {
 	screen  int
 	content []byte
 }
 
-// parseScreenRows splits a dumpPage frame into logical rows per its grammar: rows
-// separated by \r (plus \n between them) and an optional command-bar segment
-// addressed absolutely (\x1b[<row>;1H) with no terminator. Anything that doesn't
-// fit the grammar — truncation, stray escapes at a row boundary — returns ok=false
-// so callers fall back to a full repaint instead of guessing.
+// parseScreenRows splits a dumpPage frame into rows (\r-separated lines plus an
+// optional absolutely-addressed command-bar tail). ok=false on anything off-grammar
+// so callers repaint in full instead of guessing.
 func parseScreenRows(frame []byte) ([]screenRow, bool) {
 	if !bytes.HasPrefix(frame, []byte(framePrefix)) {
 		return nil, false
@@ -46,7 +37,7 @@ func parseScreenRows(frame []byte) ([]screenRow, bool) {
 	i := len(framePrefix)
 	cur := 1
 	var rows []screenRow
-	afterSeek := false // a command-bar seek was consumed: an (possibly empty) trailing segment belongs to it
+	afterSeek := false // bar seek consumed; a trailing segment belongs to that row
 	for {
 		j := bytes.IndexByte(frame[i:], '\r')
 		if j < 0 {
@@ -87,32 +78,31 @@ func parseScreenRows(frame []byte) ([]screenRow, bool) {
 	}
 }
 
-// screenModel caches what the terminal currently shows so repaints can shrink to
-// the rows that actually changed. height/width/state are part of the cache key:
-// any of them moving shifts row counts or the command bar's presence, invalidating
-// per-row diffing (the fallback full repaint re-establishes truth).
+// screenModel caches what the terminal shows. height/width are part of the cache
+// key; editor state deliberately isn't — bar states swap content into the row they
+// replace in place, which plain row-diffing already handles.
 type screenModel struct {
-	valid  bool // cache describes the real screen; otherwise the next frame repaints in full
+	valid  bool
 	height int
 	width  int
-	state  State
-	rows   []screenRow // content cloned — frame buffers are reused scratch
+	rows   []screenRow // clones; frame buffers are reused scratch
 }
 
-// diffBuf is partial-repaint scratch (gated path only).
-var diffBuf []byte
+var (
+	diffBuf   []byte // partial-repaint scratch
+	scrollBuf []byte // incremental-scroll scratch
+)
 
-// renderDiff decides what PrintChunk must write for a freshly rendered frame: the
-// frame itself (full repaint), a minimal row-update sequence, or nil when the
-// screen already shows exactly this content and nothing may be written. Any doubt
-// resolves to a full frame — worst case is unchanged legacy behavior.
+// renderDiff returns what to write for a freshly rendered frame: the full frame,
+// a minimal row-update sequence, or nil when nothing changed. Any doubt resolves
+// to a full frame — worst case is unchanged legacy behavior.
 func (m *screenModel) renderDiff(frame []byte, height, width int, st State) []byte {
-	if !m.valid || m.height != height || m.width != width || m.state != st {
-		return m.rebuild(frame, height, width, st)
+	if !m.valid || m.height != height || m.width != width {
+		return m.rebuild(frame, height, width)
 	}
 	rows, ok := parseScreenRows(frame)
 	if !ok || len(rows) != len(m.rows) {
-		return m.rebuild(frame, height, width, st)
+		return m.rebuild(frame, height, width)
 	}
 
 	dirty := 0
@@ -125,9 +115,16 @@ func (m *screenModel) renderDiff(frame []byte, height, width int, st State) []by
 		return nil // nothing visibly changed — skip the write entirely
 	}
 	if dirty*4 >= len(rows) {
-		// At least a quarter of the rows differ: per-row cursor addressing costs
-		// more than streaming the page, so clear and redraw instead.
-		return m.rebuild(frame, height, width, st)
+		// Most of the screen differs — stream it — unless it's one vertical shift the
+		// terminal can perform itself (gated incremental mode).
+		if scrollRender {
+			if k, down, found := scrollShift(m.rows, rows, height, st); found {
+				out := emitScroll(scrollBuf[:0], rows, st, k, down)
+				m.cacheRows(rows)
+				return out
+			}
+		}
+		return m.rebuild(frame, height, width)
 	}
 
 	diffBuf = diffBuf[:0]
@@ -146,8 +143,8 @@ func (m *screenModel) renderDiff(frame []byte, height, width int, st State) []by
 }
 
 // rebuild caches frame's rows as the new screen truth and returns frame for a full write.
-func (m *screenModel) rebuild(frame []byte, height, width int, st State) []byte {
-	m.height, m.width, m.state = height, width, st
+func (m *screenModel) rebuild(frame []byte, height, width int) []byte {
+	m.height, m.width = height, width
 	rows, ok := parseScreenRows(frame)
 	if !ok {
 		m.valid, m.rows = false, nil
@@ -158,4 +155,109 @@ func (m *screenModel) rebuild(frame []byte, height, width int, st State) []byte 
 	}
 	m.rows, m.valid = rows, true
 	return frame
+}
+
+// cacheRows adopts rows as the cached truth; only valid when height/width match m.
+// Clones because the slice aliases the reusable frame scratch buffers.
+func (m *screenModel) cacheRows(rows []screenRow) {
+	for i := range rows {
+		rows[i].content = bytes.Clone(rows[i].content)
+	}
+	m.rows, m.valid = rows, true
+}
+
+// appendCup appends a CUP landing on row's first column.
+func appendCup(dst []byte, row int) []byte {
+	dst = append(dst, "\x1b["...)
+	dst = strconv.AppendInt(dst, int64(row), 10)
+	return append(dst, ";1H"...)
+}
+
+// scrollShift reports whether cur is old shifted by exactly k data rows and nothing
+// else: header (and bar, when present) byte-identical, every preserved row equal to
+// its neighbour k away in one consistent direction. down=true means fresh rows
+// entered at the band top (k key); false at the bottom (j). Any doubt yields
+// found=false; an ambiguous k is fine — emitScroll writes fresh rows verbatim from
+// cur, so any consistent pair produces the same final screen.
+func scrollShift(old, cur []screenRow, height int, st State) (k int, down bool, found bool) {
+	if len(cur) != len(old) || len(cur) < 2 {
+		return 0, false, false
+	}
+	dataLast := len(cur) - 1 // header sits at index 0
+	if st != NormalState {
+		dataLast--
+		bar, oldBar := cur[len(cur)-1], old[len(cur)-1]
+		if bar.screen != height || oldBar.screen != height || !bytes.Equal(bar.content, oldBar.content) {
+			return 0, false, false
+		}
+	}
+	if !bytes.Equal(old[0].content, cur[0].content) {
+		return 0, false, false // header unchanged
+	}
+	for kk := 1; kk < dataLast; kk++ { // a zero-preserved shift is a redraw, not a scroll
+		downMatch := true // cur[i] == old[i-kk]: fresh rows enter at the top
+		for i := kk + 1; i <= dataLast && downMatch; i++ {
+			if !bytes.Equal(old[i-kk].content, cur[i].content) {
+				downMatch = false
+			}
+		}
+		if downMatch {
+			return kk, true, true
+		}
+		upMatch := true // cur[i] == old[i+kk]: fresh rows enter at the bottom
+		for i := 1; i <= dataLast-kk && upMatch; i++ {
+			if !bytes.Equal(old[i+kk].content, cur[i].content) {
+				upMatch = false
+			}
+		}
+		if upMatch {
+			return kk, false, true
+		}
+	}
+	return 0, false, false
+}
+
+// emitScroll appends the incremental-scroll update for a certified pure ±k shift:
+// DECSTBM confines scrolling to the data band (header and bar stay outside it),
+// k LFs at the bottom margin slide the band up / k reverse-indexes at the top
+// margin slide it down, then only the fresh rows are written verbatim (CUP +
+// content + EL). No clear-screen byte anywhere; the closing \x1b[r reset homes the
+// cursor, which hexi hides all session.
+func emitScroll(dst []byte, cur []screenRow, st State, k int, down bool) []byte {
+	dataFirst := 1 // band starts below the header
+	dataLast := len(cur) - 2
+	if st == NormalState {
+		dataLast = len(cur) - 1
+	}
+	top, bottom := cur[dataFirst].screen, cur[dataLast].screen
+
+	dst = append(dst, "\x1b["...) // DECSTBM: scroll region = the data band only
+	dst = strconv.AppendInt(dst, int64(top), 10)
+	dst = append(dst, ';')
+	dst = strconv.AppendInt(dst, int64(bottom), 10)
+	dst = append(dst, 'r')
+
+	if down { // RI at the top margin pushes the band down, blank entering on top
+		dst = appendCup(dst, top)
+		for j := 0; j < k; j++ {
+			dst = append(dst, "\x1bM"...)
+		}
+	} else { // LF at the bottom margin slides the band up
+		dst = appendCup(dst, bottom)
+		for j := 0; j < k; j++ {
+			dst = append(dst, '\n')
+		}
+	}
+
+	dataRows := dataLast - dataFirst + 1
+	for i := dataFirst; i <= dataLast; i++ {
+		p := i - dataFirst
+		if (down && p >= k) || (!down && p < dataRows-k) {
+			continue // preserved row: LF/RI already slid it into place
+		}
+		dst = appendCup(dst, cur[i].screen) // fresh row over the blank
+		dst = append(dst, cur[i].content...)
+		dst = append(dst, "\x1b[K"...) // EL so a shortened row leaves no residue
+	}
+	return append(dst, "\x1b[r"...) // reset region (homes the hidden cursor)
 }

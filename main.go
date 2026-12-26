@@ -176,8 +176,7 @@ func appendAddr(dst []byte, v uint64) []byte {
 // page ever rendered, so steady-state frames allocate nothing.
 var renderBuf []byte
 
-// frameModel caches the visible screen for the gated diff renderer (HEXI_DIFF_RENDER=1; see render_diff.go).
-var frameModel screenModel
+var frameModel screenModel // cached screen for the gated diff renderer (render_diff.go)
 
 func PrintChunk(e *Editor) error {
 	width, height, err := GetTermSize()
@@ -186,7 +185,7 @@ func PrintChunk(e *Editor) error {
 	}
 
 	if e.state == PopupState {
-		frameModel.valid = false  // the popup cleared and homed the screen behind our back — next frame repaints in full
+		frameModel.valid = false  // popup clears+homes behind our back; next frame repaints in full
 		return DrawPopup(e.popup) // clears and homes the screen itself
 	}
 
@@ -194,9 +193,9 @@ func PrintChunk(e *Editor) error {
 	if diffRender {
 		out := frameModel.renderDiff(renderBuf, height, width, e.state)
 		if out == nil {
-			return nil // the screen already shows exactly this — write nothing at all
+			return nil // nothing changed — write nothing at all
 		}
-		_, _ = os.Stdout.Write(out) // still ONE write per emitted frame
+		_, _ = os.Stdout.Write(out)
 		return nil
 	}
 	// ONE write per frame — thousands of small writes after the clear-screen sequence trickle out visibly and flicker.
