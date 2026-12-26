@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	frameSep          = "\x1b[2J\x1b[H"       // PrintChunk clears the screen before every frame
+	frameSep          = "\x1b[2J\x1b[H"       // full repaint opens with this; suite pins legacy render (TestMain)
 	defaultQuietGap   = 50 * time.Millisecond // idle gap that ends a drain; fuzz tests lower it
 	initialRenderWait = 2 * time.Second
 	keyWait           = 500 * time.Millisecond
@@ -75,6 +75,9 @@ func init() {
 
 // TestMain rebuilds ./hexi every run (tested bytes never diverge from sources) and md5-guards the fixture across the whole package run.
 func TestMain(m *testing.M) {
+	// legacy render keeps frame counting valid; diff paths have their own e2es
+	os.Setenv("HEXI_DIFF_RENDER", "off")
+
 	build := exec.Command("go", "build", "-o", binPath, ".")
 	build.Dir = repoRoot
 	if out, err := build.CombinedOutput(); err != nil {

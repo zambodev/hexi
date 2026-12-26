@@ -12,6 +12,23 @@ import (
 
 func diffEditor(size int) *Editor { return newEditor("diff-test", rangeBytes(size)) }
 
+func TestRenderGate(t *testing.T) {
+	for _, c := range []struct {
+		mode         string
+		diff, scroll bool
+	}{
+		{"", true, true},
+		{"incremental", true, true},
+		{"whatever", true, true},
+		{"1", true, false},
+		{"0", false, false},
+		{"off", false, false},
+	} {
+		d, s := renderGate(c.mode)
+		ok(t, "gate: HEXI_DIFF_RENDER="+c.mode, d == c.diff && s == c.scroll)
+	}
+}
+
 // renderFrame renders into a fresh buffer — dumpPage's scratch would alias across calls.
 func renderFrame(e *Editor, height, width int) []byte {
 	return dumpPage(nil, e, height, width)
@@ -49,6 +66,10 @@ func TestDiffSingleRowPartialUpdate(t *testing.T) {
 }
 
 func TestDiffScrollFallsBackToFull(t *testing.T) {
+	prev := scrollRender
+	scrollRender = false // default-on: force diff-only for this fallback check
+	defer func() { scrollRender = prev }()
+
 	e := diffEditor(512)
 	var m screenModel
 	m.renderDiff(renderFrame(e, 24, 80), 24, 80, e.state)
@@ -324,4 +345,28 @@ func TestDiffIncrSearchExitNoFlash(t *testing.T) {
 
 	st := s.quitHexi(t)
 	ok(t, "search e2e: session quits cleanly", st == 0)
+}
+
+// The shipped default (empty env) rides incremental scroll; overrides TestMain's "off".
+func TestDiffDefaultEnvE2E(t *testing.T) {
+	setupFixtures(t)
+	t.Setenv("HEXI_DIFF_RENDER", "") // == unset for os.Getenv
+
+	s := spawnPty(t, []string{fixBase}, true)
+	defer s.closeMaster()
+	s.drain(initialRenderWait)
+	ok(t, "default e2e: startup emits exactly one full frame", frameCount(s.snapshot()) == 1)
+
+	for i := 0; i < 3; i++ {
+		if err := s.write([]byte("j")); err != nil {
+			t.Fatalf("write j: %v", err)
+		}
+		s.drain(keyWait)
+	}
+	out := s.snapshot()
+	ok(t, "default e2e: default env rides incremental scroll — no clear frames", frameCount(out) == 1 &&
+		bytes.Contains(out, []byte("\x1b[2;24r")))
+
+	st := s.quitHexi(t)
+	ok(t, "default e2e: session quits cleanly", st == 0)
 }

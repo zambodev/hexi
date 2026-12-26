@@ -1,10 +1,8 @@
 package main
 
-// Gated flicker-free renderer (HEXI_DIFF_RENDER, read once at startup): frames
-// matching the cached screen are skipped, few-dirty-row frames repaint only those
-// rows via absolute addressing, and "incremental" turns a pure vertical scroll into
-// a DECSTBM region scroll. Anything doubtful falls back to the untouched full
-// clear+redraw frame; gate off means legacy bytes verbatim.
+// Flicker-free renderer, on by default; HEXI_DIFF_RENDER (read once at startup):
+// "0"/"off" = legacy bytes verbatim, "1" = row-diff without the scroll fast path.
+// Anything doubtful falls back to a full clear+redraw frame.
 
 import (
 	"bytes"
@@ -14,11 +12,18 @@ import (
 
 const framePrefix = "\x1b[2J\x1b[H" // every full frame opens with clear+home (dumpPage emits it)
 
-var (
-	diffMode     = os.Getenv("HEXI_DIFF_RENDER")
-	diffRender   = diffMode == "1" || diffMode == "incremental" // row-diff layer on
-	scrollRender = diffMode == "incremental"                    // + DECSTBM incremental-scroll fast path
-)
+func renderGate(mode string) (diff bool, scroll bool) {
+	switch mode {
+	case "0", "off":
+		return false, false
+	case "1":
+		return true, false
+	default: // unset/unknown = full path
+		return true, true
+	}
+}
+
+var diffRender, scrollRender = renderGate(os.Getenv("HEXI_DIFF_RENDER"))
 
 // screenRow is one logical terminal row: absolute 1-based screen line + its bytes.
 // Content aliases the frame's scratch buffer — clone before storing it.
