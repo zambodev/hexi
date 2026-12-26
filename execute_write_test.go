@@ -15,7 +15,7 @@ func TestWriteUsesNativeByteOrder(t *testing.T) {
 	e := newEditor("native", data)
 	// Execute's :w branch ends with watch.Resync(), mirroring main()'s setup;
 	// Stop joins the poll goroutine so nothing reads `data` past the test.
-	e.watch = newWatcher(data, &e.dataMu)
+	e.watch = newWatcher(data, &e.dataMu, defaultWatchInterval)
 	defer e.watch.Stop()
 
 	if err := Execute([]byte(":w 0x2 0xabcd 0x2"), e); err != nil {

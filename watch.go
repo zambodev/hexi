@@ -6,9 +6,11 @@ import (
 	"time"
 )
 
-// watchInterval is the watcher's poll period — short enough to feel real-time,
-// long enough that a full-buffer CRC32 (<1 ms even for large mappings) costs nothing.
-const watchInterval = 100 * time.Millisecond
+const defaultWatchInterval = 100 * time.Millisecond
+
+// minWatchFreqMs bounds -f/--frequency: below it, per-tick CRC + redraw churn buys
+// no visible refresh rate (typical terminals display at <=60 Hz anyway).
+const minWatchFreqMs = 16
 
 // Watcher polls the whole MAP_SHARED buffer on a ticker and signals the main
 // loop when its contents change underneath (external writes from another process,
@@ -23,6 +25,7 @@ const watchInterval = 100 * time.Millisecond
 //     poll can't observe a torn write mid-loop.
 type Watcher struct {
 	data   []byte
+	freq   time.Duration
 	mu     *sync.RWMutex // guards data against :w writes (same lock as Execute)
 	events chan struct{} // change notifications for the main loop (cap 1, non-blocking send: coalesces bursts)
 	resync chan struct{} // re-baseline request after internal :w writes (non-blocking, cap 1)
@@ -31,10 +34,15 @@ type Watcher struct {
 }
 
 // newWatcher starts the polling goroutine unless the mapping is empty
-// (zero-size files skip mmap — nothing to watch). mu must outlive the watcher.
-func newWatcher(data []byte, mu *sync.RWMutex) *Watcher {
+// (zero-size files skip mmap — nothing to watch). freq <= 0 falls back to the
+// default; mu must outlive the watcher.
+func newWatcher(data []byte, mu *sync.RWMutex, freq time.Duration) *Watcher {
+	if freq <= 0 {
+		freq = defaultWatchInterval
+	}
 	w := &Watcher{
 		data:   data,
+		freq:   freq,
 		mu:     mu,
 		events: make(chan struct{}, 1),
 		resync: make(chan struct{}, 1),
@@ -52,7 +60,7 @@ func newWatcher(data []byte, mu *sync.RWMutex) *Watcher {
 func (w *Watcher) run() {
 	defer close(w.done)
 	last := w.hash()
-	t := time.NewTicker(watchInterval)
+	t := time.NewTicker(w.freq)
 	defer t.Stop()
 
 	for {

@@ -36,6 +36,10 @@ func HelpLines() []string {
 		"  /0xhex   hex bytes, e.g. /0xe002 matches e0 02",
 		"  n/p      cycle matches forward/backward (wraps)",
 		"",
+		"-f, --frequency <ms>",
+		"        external-change refresh period (default 100, min 16); works",
+		"        with a file argument or -m memory mode",
+		"",
 		"Press any key to close this help.",
 	}
 }

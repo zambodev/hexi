@@ -12,6 +12,7 @@ Files are mmap'd (`MAP_SHARED`), so edits go straight to disk. Only deps: `golan
 go build -o hexi .
 ./hexi <file>                   # edit a file (read-only files browse fine)
 ./hexi -m 0x<addr> -s <size>    # memory mode: physical memory via /dev/mem (root)
+./hexi -f <ms> [-r] <file|…>    # external-change refresh period in ms (default 100, min 16)
 ```
 
 ## Keys

@@ -3,11 +3,12 @@ package main
 import (
 	"bytes"
 	"os"
+	"sync"
 	"testing"
 	"time"
 )
 
-// Watcher poll interval is 100 ms; the sleeps below span >=4 intervals, so no check races a poll cycle.
+// The watcher defaults to a 100 ms poll; the sleeps below span >=4 intervals, so no check races a poll cycle. A custom period is covered by TestWatchCustomFreq.
 func TestWatch(t *testing.T) {
 	setupFixtures(t)
 
@@ -65,4 +66,25 @@ func TestWatch(t *testing.T) {
 
 	st = s2.quitHexi(t)
 	ok(t, "watch: second session quits cleanly", st == 0)
+}
+
+// A custom poll period flows into the ticker: a buffer watched at minWatchFreqMs
+// must notice an in-place change well inside any plausible default-interval window.
+func TestWatchCustomFreq(t *testing.T) {
+	var mu sync.RWMutex
+	data := []byte("unchanged data")
+	w := newWatcher(data, &mu, minWatchFreqMs*time.Millisecond)
+	defer w.Stop()
+
+	time.Sleep(2 * minWatchFreqMs * time.Millisecond) // let the baseline pass settle
+	mu.Lock()
+	data[0] = 'X'
+	mu.Unlock()
+
+	select {
+	case <-w.Events():
+		ok(t, "watch: custom frequency detects an in-place change", true)
+	case <-time.After(500 * time.Millisecond):
+		t.Error("watch: custom-frequency watcher missed the change")
+	}
 }

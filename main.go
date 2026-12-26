@@ -471,6 +471,18 @@ func parseHex(s, name string) (int64, error) {
 	return v, nil
 }
 
+// parseFrequency parses -f/--frequency milliseconds (>= minWatchFreqMs).
+func parseFrequency(s string) (time.Duration, error) {
+	ms, err := strconv.Atoi(s)
+	if err != nil || ms < 0 {
+		return 0, fmt.Errorf("invalid frequency: %s", s)
+	}
+	if ms < minWatchFreqMs {
+		return 0, fmt.Errorf("frequency must be >= %d ms", minWatchFreqMs)
+	}
+	return time.Duration(ms) * time.Millisecond, nil
+}
+
 func Execute(cmdBuff []byte, e *Editor) error {
 	// the first byte is the ":" prompt (no trailing space), so command
 	// names and operands start at index 0 after stripping it
@@ -609,6 +621,7 @@ func main() {
 	// the first non-flag argument stays the file (extra args ignored, as before)
 	memArg, sizeArg := "", ""
 	memSet, sizeSet, hasFile := false, false, false
+	freqArg := ""    // -f/--frequency <ms>: watcher refresh period; empty = default
 	reverse := false // -r/--reverse-endian: right-margin byte-order readout
 	positional := ""
 	for i := 1; i < len(os.Args); i++ {
@@ -632,6 +645,14 @@ func main() {
 			sizeArg, sizeSet = os.Args[i], true
 		case strings.HasPrefix(arg, "--size="):
 			sizeArg, sizeSet = arg[len("--size="):], true
+		case arg == "-f" || arg == "--frequency":
+			i++
+			if i >= len(os.Args) {
+				flagDie("missing value for %s", arg)
+			}
+			freqArg = os.Args[i]
+		case strings.HasPrefix(arg, "--frequency="):
+			freqArg = arg[len("--frequency="):]
 		default:
 			if !hasFile {
 				positional, hasFile = arg, true
@@ -647,6 +668,15 @@ func main() {
 	}
 	if memSet && !sizeSet {
 		flagDie("usage: hexi -m <0xaddr> -s <hexsize>")
+	}
+
+	watchFreq := defaultWatchInterval // -f/--frequency validated up front, like the other flags
+	if freqArg != "" {
+		var perr error
+		watchFreq, perr = parseFrequency(freqArg)
+		if perr != nil {
+			flagDie("%v", perr)
+		}
 	}
 
 	var data []byte
@@ -722,7 +752,7 @@ func main() {
 	// Watch for external changes to the mapping; defer order matters: Stop runs
 	// before cleanup's munmap (LIFO), since the watcher reads data until stopped —
 	// and Stop itself joins the goroutine, so no CRC pass outlives it.
-	e.watch = newWatcher(data, &e.dataMu)
+	e.watch = newWatcher(data, &e.dataMu, watchFreq)
 	defer e.watch.Stop()
 
 	// stdin is read on its own goroutine so the main loop can wake on watcher events too. A read error means stdin is gone: hand the loop a nil batch to quit cleanly through the defers (terminal restore and cleanup still run).
